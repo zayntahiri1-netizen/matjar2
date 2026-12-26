@@ -44,6 +44,14 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
   }
   if (!auth.ready) return <GateLoading />;
   if (!auth.user) return <LoginScreen onLink={setPasted} />;
+  if (auth.user.worker) {
+    // a worker account: no e-mail to confirm; the owner's member document decides
+    if (store.memberState === "loading") return <GateLoading />;
+    if (store.memberState === "missing" || store.memberState === "inactive") return <WorkerBlockedScreen state={store.memberState} />;
+    if (store.access === "denied") return <WorkerBlockedScreen state="denied" />;
+    if (store.setup === "choose") return <WorkerBlockedScreen state="missing" />;
+    return <>{children}</>;
+  }
   if (!auth.user.verified) return <VerifyScreen onLink={setPasted} />;
   if (store.access === "denied") return <DeniedScreen />;
   if (store.setup === "choose") return <SetupScreen />;
@@ -109,13 +117,25 @@ function GateInput({ className, ...rest }: React.InputHTMLAttributes<HTMLInputEl
 function LoginScreen({ onLink }: { onLink: (a: EmailAction) => void }) {
   const { t } = useI18n();
   const auth = useAuth();
+  const [who, setWho] = useState<"owner" | "worker">(() => {
+    try { return localStorage.getItem("tahiro.loginAs") === "worker" ? "worker" : "owner"; } catch { return "owner"; }
+  });
   const [mode, setMode] = useState<"in" | "up">("in");
   const [email, setEmail] = useState("");
+  const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
   const offline = typeof navigator !== "undefined" && navigator.onLine === false;
+
+  const pickWho = (w: "owner" | "worker") => {
+    setWho(w);
+    setError(null);
+    setInfo(null);
+    setMode("in");
+    try { localStorage.setItem("tahiro.loginAs", w); } catch { /* ignore */ }
+  };
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -123,7 +143,8 @@ function LoginScreen({ onLink }: { onLink: (a: EmailAction) => void }) {
     setInfo(null);
     setBusy(true);
     try {
-      if (mode === "in") await auth.signIn(email, password);
+      if (who === "worker") await auth.signInWorker(username, password);
+      else if (mode === "in") await auth.signIn(email, password);
       else await auth.signUp(email, password);
     } catch (err) {
       setError(t(authErrorKey(err)));
@@ -147,37 +168,58 @@ function LoginScreen({ onLink }: { onLink: (a: EmailAction) => void }) {
   return (
     <GateFrame>
       <form onSubmit={submit} className="space-y-3.5">
+        <div role="tablist" aria-label={t("wk.loginAs")} className="grid grid-cols-2 gap-1 rounded-2xl bg-ink-950/60 p-1">
+          {(["owner", "worker"] as const).map((w) => (
+            <button key={w} type="button" role="tab" aria-selected={who === w} onClick={() => pickWho(w)}
+              className={cx("flex h-10 items-center justify-center gap-1.5 rounded-xl text-[12.5px] font-extrabold transition",
+                who === w ? "bg-white text-ink-900 shadow-sm" : "text-ink-300 hover:text-white")}>
+              <Icon name={w === "owner" ? "shield" : "user"} size={15} />
+              {t(w === "owner" ? "wk.asOwner" : "wk.asWorker")}
+            </button>
+          ))}
+        </div>
         <div>
-          <h1 className="text-lg font-extrabold">{mode === "in" ? t("auth.title") : t("auth.signUp")}</h1>
-          <p className="mt-1 text-[12px] leading-relaxed font-bold text-ink-300">{t("auth.sub")}</p>
+          <h1 className="text-lg font-extrabold">{who === "worker" ? t("wk.loginTitle") : mode === "in" ? t("auth.title") : t("auth.signUp")}</h1>
+          <p className="mt-1 text-[12px] leading-relaxed font-bold text-ink-300">{who === "worker" ? t("wk.loginSub") : t("auth.sub")}</p>
         </div>
         {offline ? (
           <p className="flex items-start gap-2 rounded-xl bg-amber-500/15 p-2.5 text-[11.5px] font-bold text-amber-200">
             <Icon name="wifiOff" size={14} className="mt-0.5 shrink-0" />{t("auth.offline")}
           </p>
         ) : null}
-        <Field label={<span className="text-ink-200">{t("auth.email")}</span>}>
-          <GateInput type="email" dir="ltr" autoComplete="email" inputMode="email" required value={email}
-            onChange={(e) => setEmail(e.target.value)} placeholder="name@gmail.com" />
-        </Field>
-        <Field label={<span className="text-ink-200">{t("auth.password")}</span>} hint={mode === "up" ? t("auth.pwHint") : undefined}>
-          <GateInput type="password" dir="ltr" autoComplete={mode === "in" ? "current-password" : "new-password"} required minLength={6}
+        {who === "worker" ? (
+          <Field label={<span className="text-ink-200">{t("wk.username")}</span>}>
+            <GateInput dir="ltr" autoComplete="username" autoCapitalize="off" spellCheck={false} required value={username}
+              onChange={(e) => setUsername(e.target.value)} placeholder="ali" />
+          </Field>
+        ) : (
+          <Field label={<span className="text-ink-200">{t("auth.email")}</span>}>
+            <GateInput type="email" dir="ltr" autoComplete="email" inputMode="email" required value={email}
+              onChange={(e) => setEmail(e.target.value)} placeholder="name@gmail.com" />
+          </Field>
+        )}
+        <Field label={<span className="text-ink-200">{t("auth.password")}</span>} hint={who === "owner" && mode === "up" ? t("auth.pwHint") : undefined}>
+          <GateInput type="password" dir="ltr" autoComplete={who === "owner" && mode === "up" ? "new-password" : "current-password"} required minLength={6}
             value={password} onChange={(e) => setPassword(e.target.value)} />
         </Field>
         {error ? <p role="alert" className="rounded-xl bg-rose-500/15 p-2.5 text-[12px] font-extrabold text-rose-200">{error}</p> : null}
         {info ? <p className="rounded-xl bg-emerald-500/15 p-2.5 text-[12px] font-extrabold text-emerald-200">{info}</p> : null}
         {info ? <PasteLink hint={t("link.resetPaste")} onLink={onLink} /> : null}
-        <Button type="submit" size="lg" block loading={busy} icon={mode === "in" ? "lock" : "user"}>
-          {mode === "in" ? t("auth.signIn") : t("auth.signUp")}
+        <Button type="submit" size="lg" block loading={busy} icon={who === "worker" || mode === "in" ? "lock" : "user"}>
+          {who === "worker" || mode === "in" ? t("auth.signIn") : t("auth.signUp")}
         </Button>
-        <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[12px] font-bold">
-          <button type="button" className="text-mint-300 hover:text-mint-200" onClick={() => { setMode(mode === "in" ? "up" : "in"); setError(null); setInfo(null); }}>
-            {mode === "in" ? t("auth.toSignUp") : t("auth.toSignIn")}
-          </button>
-          {mode === "in" ? (
-            <button type="button" className="text-ink-300 hover:text-white" onClick={() => void forgot()}>{t("auth.forgot")}</button>
-          ) : null}
-        </div>
+        {who === "owner" ? (
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[12px] font-bold">
+            <button type="button" className="text-mint-300 hover:text-mint-200" onClick={() => { setMode(mode === "in" ? "up" : "in"); setError(null); setInfo(null); }}>
+              {mode === "in" ? t("auth.toSignUp") : t("auth.toSignIn")}
+            </button>
+            {mode === "in" ? (
+              <button type="button" className="text-ink-300 hover:text-white" onClick={() => void forgot()}>{t("auth.forgot")}</button>
+            ) : null}
+          </div>
+        ) : (
+          <p className="pt-1 text-[11.5px] leading-relaxed font-bold text-ink-400">{t("wk.forgot")}</p>
+        )}
       </form>
     </GateFrame>
   );
@@ -455,6 +497,30 @@ function SetupOption({ id, mode, onPick, icon, title, sub }: {
   );
 }
 
+/* ─────────────────────────── a worker account that cannot open the shop ─────────────────────────── */
+
+function WorkerBlockedScreen({ state }: { state: "missing" | "inactive" | "denied" }) {
+  const { t } = useI18n();
+  const store = useStore();
+  const [busy, setBusy] = useState(false);
+  return (
+    <GateFrame>
+      <div className="space-y-3.5">
+        <span className="grid size-11 place-items-center rounded-2xl bg-amber-500/15 text-amber-300"><Icon name="lock" size={20} /></span>
+        <h1 className="text-lg font-extrabold">{t(state === "inactive" ? "wk.blocked.inactive" : "wk.blocked.title")}</h1>
+        <p className="text-[12px] leading-relaxed font-bold text-ink-300">{t(state === "denied" ? "wk.blocked.denied" : "wk.blocked.sub")}</p>
+        {store.pending.length ? (
+          <p className="rounded-xl bg-amber-500/15 p-2.5 text-[11.5px] font-bold text-amber-200">{t("wk.blocked.pending", { n: store.pending.length })}</p>
+        ) : null}
+        <Button size="lg" block variant="outline" loading={busy} icon="lock"
+          onClick={() => { setBusy(true); void store.signOut({ force: true }).finally(() => setBusy(false)); }}>
+          {t("auth.signOut")}
+        </Button>
+      </div>
+    </GateFrame>
+  );
+}
+
 /* ─────────────────────────── signed in with an account the rules do not allow ─────────────────────────── */
 
 function DeniedScreen() {
@@ -469,7 +535,7 @@ function DeniedScreen() {
         <p className="text-[12px] leading-relaxed font-bold text-ink-300">{t("auth.denied.sub")}</p>
         <p dir="ltr" className="rounded-xl bg-ink-950/60 px-3 py-2 text-center text-[13px] font-extrabold text-ink-100">{store.account?.email ?? "—"}</p>
         <Button size="lg" block variant="outline" loading={busy} icon="lock"
-          onClick={() => { setBusy(true); void store.signOut().finally(() => setBusy(false)); }}>
+          onClick={() => { setBusy(true); void store.signOut({ force: true }).finally(() => setBusy(false)); }}>
           {t("auth.signOut")}
         </Button>
       </div>

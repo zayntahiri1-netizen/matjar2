@@ -1,5 +1,6 @@
 "use client";
 
+import { decimalInput, round2 } from "@/lib/money";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useI18n } from "@/lib/i18n";
 import { useStore, uid } from "@/lib/store";
@@ -7,19 +8,20 @@ import { PageBody, PageHead, SectionCard } from "@/components/Page";
 import { Badge, Button, Card, EmptyState, Field, Icon, IconButton, Input, Modal, Progress, SearchInput, Segmented, Select, TD, TH, TableWrap, Textarea, Toggle, cx } from "@/components/ui";
 import { FAMILIES, SHOP_TYPES, UNITS, unitSymbol } from "@/lib/units";
 import { deadStock, lowStock, productStats, rangeFor, reorderSuggestions, toCSV, type Reorder } from "@/lib/metrics";
-import { lineFrom } from "@/lib/cart";
+import { cartTotals, costFor, lineFrom } from "@/lib/cart";
 import { download } from "@/lib/download";
 import { factorFor, stockIn, unitOptions } from "@/lib/cart";
 import JsBarcode from "jsbarcode";
 import type { Product } from "@/lib/types";
 import type { UnitConversion } from "@/db/schema";
+import { printNow } from "@/lib/print";
 
 const EMOJIS = ["📦", "🛒", "🌾", "🧂", "🫗", "🍚", "🍵", "🥛", "🥚", "🫒", "🌿", "☕", "💧", "🥤", "🍊", "👕", "👖", "🧵", "🧦", "🧕", "🌸", "🪵", "🧴", "🕯️", "📱", "📲", "🎧", "🔌", "🔗", "🛡️", "🧱", "🪨", "🎨", "💊", "🧸", "📚", "🖊️", "🔧", "⚙️", "🍞"];
 const PALETTE = ["#0ea5a4", "#0ea5e9", "#6366f1", "#8b5cf6", "#ec4899", "#f43f5e", "#f59e0b", "#84cc16", "#14b8a6", "#64748b", "#92400e", "#16a34a"];
 
 export default function InventoryPage() {
   const { t, money, num, pct, date, lang } = useI18n();
-  const { snap, remove, notify } = useStore();
+  const { snap, remove, notify, can } = useStore();
   const [q, setQ] = useState("");
   const [cat, setCat] = useState("all");
   const [filter, setFilter] = useState<"all" | "low" | "expiry" | "dead">("all");
@@ -175,8 +177,10 @@ export default function InventoryPage() {
                         <div className="flex justify-center gap-1">
                           <IconButton icon="scale" label={t("inv.stock")} variant="outline" size={32} onClick={() => setQuick(p)} />
                           <IconButton icon="edit" label={t("common.edit")} variant="outline" size={32} onClick={() => setEdit(p)} />
-                          <IconButton icon="trash" label={t("common.delete")} variant="outline" size={32} className="hover:border-rose-400 hover:text-rose-600"
-                            onClick={() => { if (confirm(`${t("common.confirmDelete")}\n${p.name}`)) { remove("products", p.id, `حذف منتج: ${p.name}`); notify(t("common.delete"), "warn"); } }} />
+                          {can("canDelete") ? (
+                            <IconButton icon="trash" label={t("common.delete")} variant="outline" size={32} className="hover:border-rose-400 hover:text-rose-600"
+                              onClick={() => { if (confirm(`${t("common.confirmDelete")}\n${p.name}`)) { remove("products", p.id, `حذف منتج: ${p.name}`); notify(t("common.delete"), "warn"); } }} />
+                          ) : null}
                         </div>
                       </TD>
                     </tr>
@@ -312,8 +316,12 @@ function ProductEditor({ product, onClose }: { product: Product | null; onClose:
     const id = product?.id ?? uid("prd");
     const sizes = f.sizes.split(",").map((s) => s.trim()).filter(Boolean);
     const colors = f.colors.split(",").map((s) => s.trim()).filter(Boolean);
+    // an edit keeps the stock of every size/colour that is still there
     const variants = sizes.length || colors.length
-      ? (sizes.length ? sizes : [""]).flatMap((s) => (colors.length ? colors : [""]).map((c) => ({ size: s || undefined, color: c || undefined, stock: 0 })))
+      ? (sizes.length ? sizes : [""]).flatMap((s) => (colors.length ? colors : [""]).map((c) => ({
+        size: s || undefined, color: c || undefined,
+        stock: product?.variants.find((v) => (v.size ?? "") === s && (v.color ?? "") === c)?.stock ?? 0,
+      })))
       : [];
     const serials = f.trackSerial
       ? f.serialText.split("\n").map((s) => s.trim()).filter(Boolean).map((s) => ({ serial: s, warrantyMonths: Number(f.warranty || 12), sold: product?.serials.find((x) => x.serial === s)?.sold ?? false }))
@@ -327,12 +335,12 @@ function ProductEditor({ product, onClose }: { product: Product | null; onClose:
       sku: f.sku.trim() || null,
       categoryId: f.categoryId || null,
       baseUnit: f.baseUnit,
-      conversions: f.conversions.filter((c) => c.unit && c.factor > 0),
+      conversions: f.conversions.filter((c) => c.unit && c.factor > 0).map((c) => (c.price && c.price > 0 ? { ...c, price: round2(c.price) } : { unit: c.unit, factor: c.factor, ...(c.barcode ? { barcode: c.barcode } : {}) })),
       stock: Number(f.stock || 0),
       purchasedQty: product?.purchasedQty ?? 0,
       costPrice: cost,
       sellPrice: sell,
-      wholesalePrice: Number(f.wholesalePrice || 0) || Math.round(sell * 0.9 * 100) / 100,
+      wholesalePrice: Number(f.wholesalePrice || 0) || round2(sell * 0.9),
       minStock: Number(f.minStock || 0),
       trackExpiry: f.trackExpiry,
       expiryDate: f.trackExpiry && f.expiryDate ? new Date(f.expiryDate).toISOString() : null,
@@ -409,24 +417,28 @@ function ProductEditor({ product, onClose }: { product: Product | null; onClose:
                 </Select>
                 <span className="text-[11px] font-extrabold text-ink-500">=</span>
                 <Input className="tnum h-9 w-24 font-extrabold" value={String(c.factor)} inputMode="decimal"
-                  onChange={(e) => set({ conversions: f.conversions.map((x, xi) => (xi === i ? { ...x, factor: Number(e.target.value.replace(/[^\d.]/g, "") || 0) } : x)) })} />
+                  onChange={(e) => set({ conversions: f.conversions.map((x, xi) => (xi === i ? { ...x, factor: Number(decimalInput(e.target.value) || 0) } : x)) })} />
                 <span className="text-[11px] font-bold text-ink-400">{unitSymbol(f.baseUnit)}</span>
+                <Input className="tnum h-9 w-24 font-extrabold" value={c.price ? String(c.price) : ""} inputMode="decimal" aria-label={t("inv.unitPrice")}
+                  placeholder={String(round2(Number(f.sellPrice || 0) * (c.factor || 0)) || "")} title={t("inv.unitPriceHint")}
+                  onChange={(e) => set({ conversions: f.conversions.map((x, xi) => (xi === i ? { ...x, price: Number(decimalInput(e.target.value) || 0) || undefined } : x)) })} />
                 <IconButton icon="trash" label={t("common.delete")} variant="ghost" size={30} onClick={() => set({ conversions: f.conversions.filter((_, xi) => xi !== i) })} />
               </div>
             ))}
+            {f.conversions.length ? <p className="text-[10.5px] font-bold text-ink-400">{t("inv.unitPriceHint")}</p> : null}
             <Button size="sm" variant="outline" icon="plus" onClick={() => set({ conversions: [...f.conversions, { unit: "carton", factor: 24 }] })}>{t("inv.addConversion")}</Button>
           </div>
         </div>
 
         <div className="grid gap-3 sm:grid-cols-3">
           <Field label={t("inv.cost")}>
-            <Input value={f.costPrice} inputMode="decimal" onChange={(e) => set({ costPrice: e.target.value.replace(/[^\d.]/g, "") })} className="tnum font-extrabold" />
+            <Input value={f.costPrice} inputMode="decimal" onChange={(e) => set({ costPrice: decimalInput(e.target.value) })} className="tnum font-extrabold" />
           </Field>
           <Field label={t("inv.sell")}>
-            <Input value={f.sellPrice} inputMode="decimal" onChange={(e) => set({ sellPrice: e.target.value.replace(/[^\d.]/g, "") })} className="tnum font-extrabold" />
+            <Input value={f.sellPrice} inputMode="decimal" onChange={(e) => set({ sellPrice: decimalInput(e.target.value) })} className="tnum font-extrabold" />
           </Field>
           <Field label={t("inv.wholesale")}>
-            <Input value={f.wholesalePrice} inputMode="decimal" onChange={(e) => set({ wholesalePrice: e.target.value.replace(/[^\d.]/g, "") })} className="tnum font-extrabold" />
+            <Input value={f.wholesalePrice} inputMode="decimal" onChange={(e) => set({ wholesalePrice: decimalInput(e.target.value) })} className="tnum font-extrabold" />
           </Field>
         </div>
         <div className="flex flex-wrap items-center gap-3 rounded-2xl bg-emerald-50 p-3 text-[12px] font-extrabold text-emerald-800 dark:bg-emerald-500/10 dark:text-emerald-300">
@@ -435,7 +447,7 @@ function ProductEditor({ product, onClose }: { product: Product | null; onClose:
           <span>{t("rep.grossProfit")}: {money(sell - cost)}</span>
           <span className="text-emerald-600/60">|</span>
           <span>{t("inv.minStock")}:
-            <Input value={f.minStock} inputMode="decimal" onChange={(e) => set({ minStock: e.target.value.replace(/[^\d.]/g, "") })} className="tnum ms-1.5 inline-block h-7 w-16 rounded-lg px-2 text-[12px]" />
+            <Input value={f.minStock} inputMode="decimal" onChange={(e) => set({ minStock: decimalInput(e.target.value) })} className="tnum ms-1.5 inline-block h-7 w-16 rounded-lg px-2 text-[12px]" />
           </span>
         </div>
 
@@ -529,7 +541,7 @@ function StockAdjust({ product, onClose }: { product: Product; onClose: () => vo
           </Select>
         </Field>
         <Field label={mode === "set" ? t("inv.stock") : t("common.qty")} hint={`${t("pos.stock")} = ${num(current, 3)} ${unitSymbol(unit)}`}>
-          <Input value={delta} inputMode="decimal" onChange={(e) => setDelta(e.target.value.replace(/[^\d.]/g, ""))} placeholder="0" className="tnum text-lg font-extrabold" autoFocus />
+          <Input value={delta} inputMode="decimal" onChange={(e) => setDelta(decimalInput(e.target.value))} placeholder="0" className="tnum text-lg font-extrabold" autoFocus />
         </Field>
         <div className="flex flex-wrap gap-1.5">
           {[1, 5, 10, 24, 50, 100].map((v) => (
@@ -581,13 +593,16 @@ function ReorderPanel({ onClose }: { onClose: () => void }) {
   const create = () => {
     if (!active.length) return;
     const lines = active.map((r) =>
-      lineFrom(r.product, { unit: r.bestUnit, qty: r.suggested, price: Math.round(r.product.costPrice * r.factor * 100) / 100 }),
+      lineFrom(r.product, { unit: r.bestUnit, qty: r.suggested, price: costFor(r.product, r.bestUnit) }),
     ).map((l) => ({ ...l, factor: r2f(active.find((a) => a.product.id === l.productId)!) }));
+    // pay exactly the invoice total (the same rounding as the saved purchase)
+    const invoiceTotal = cartTotals(lines, 0, false, false, 0).total;
     const res = recordPurchase({
       lines, discount: 0, supplierId: supplier?.id ?? null, supplierName: supplier?.name ?? null,
-      note: t("re.title"), paidCash: payCredit ? 0 : total, paidBank: 0, paidCredit: payCredit ? total : 0,
+      note: t("re.title"), paidCash: payCredit ? 0 : invoiceTotal, paidBank: 0,
     });
     if (res) { notify(`${t("re.create")} · ${res.ref}`); onClose(); }
+    else notify(t("pur.needSupplierCredit"), "warn");
   };
 
   return (
@@ -675,7 +690,7 @@ function LabelsSheet({ products, onClose }: { products: Product[]; onClose: () =
   const cells = list.flatMap((p) => Array.from({ length: n }, (_, i) => ({ p, i })));
   return (
     <Modal open onClose={onClose} size="lg" icon="tag" title={t("lbl.title")} sub={`${list.length} ${t("lbl.selected")} · ${t("lbl.hint")}`}
-      footer={<Button icon="printer" onClick={() => window.print()}>{t("lbl.print")}</Button>}>
+      footer={<Button icon="printer" onClick={() => printNow()}>{t("lbl.print")}</Button>}>
       <div className="space-y-3">
         <div className="no-print grid gap-2 sm:grid-cols-3">
           <Field label={t("lbl.copies")}><Input value={copies} inputMode="numeric" onChange={(e) => setCopies(e.target.value.replace(/\D/g, ""))} className="tnum font-extrabold" /></Field>

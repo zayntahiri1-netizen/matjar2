@@ -7,7 +7,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import type { Snapshot, SyncOp } from "../src/lib/types";
+import type { Lists, SyncOp } from "../src/lib/types";
 import { SyncEngine, type SavedState } from "../src/lib/sync/engine";
 import { emptyJournal, type SyncJournal } from "../src/lib/sync/core";
 import { buildEmptySnapshot, buildSeedSnapshot } from "../src/lib/seed";
@@ -21,19 +21,20 @@ const settle = async (rounds = 6) => {
 let n = 0;
 const id = (p: string) => `${p}-${++n}`;
 
-function fixture(): Snapshot {
+function fixture(): Lists {
   const s = buildEmptySnapshot({ name: "متجر الاختبار" });
+  const shopId = s.shops[0].id;
   const at = new Date().toISOString();
-  s.categories.push({ id: "cat-1", shopId: s.shop.id, name: "بقالة", emoji: "🛒", color: "#f59e0b", updatedAt: at });
-  s.categories.push({ id: OPEN_CATEGORY_ID, shopId: s.shop.id, name: "Open", emoji: "💵", color: "#f59e0b", updatedAt: at });
-  const product = (pid: string, stock: number, extra: Partial<Snapshot["products"][number]> = {}) => ({
-    id: pid, shopId: s.shop.id, name: `منتج ${pid}`, code: null, barcode: null, sku: null, categoryId: "cat-1",
+  s.categories.push({ id: "cat-1", shopId, name: "بقالة", emoji: "🛒", color: "#f59e0b", updatedAt: at });
+  s.categories.push({ id: OPEN_CATEGORY_ID, shopId, name: "Open", emoji: "💵", color: "#f59e0b", updatedAt: at });
+  const product = (pid: string, stock: number, extra: Partial<Lists["products"][number]> = {}) => ({
+    id: pid, shopId, name: `منتج ${pid}`, code: null, barcode: null, sku: null, categoryId: "cat-1",
     baseUnit: "piece", conversions: [], stock, purchasedQty: stock, costPrice: 12, sellPrice: 20, wholesalePrice: 18,
     minStock: 1, trackExpiry: false, expiryDate: null, trackSerial: false, serials: [], variants: [], emoji: "🥫",
     color: "#0ea5a4", active: true, updatedAt: at, ...extra,
   });
   s.products.push(product("p1", 10), product("p2", 5), product("p-open", 0, { categoryId: OPEN_CATEGORY_ID, sellPrice: 0 }));
-  s.customers.push({ id: "k1", shopId: s.shop.id, name: "زبون", code: null, phone: null, creditLimit: 1000, balance: 0, note: null, createdAt: at, updatedAt: at });
+  s.customers.push({ id: "k1", shopId, name: "زبون", code: null, phone: null, creditLimit: 1000, balance: 0, note: null, createdAt: at, updatedAt: at });
   return s;
 }
 
@@ -42,9 +43,12 @@ class Device {
   saved: SavedState | null = null;
   online = true;
   engine: SyncEngine;
-  snap: Snapshot | null = null;
+  snap: Lists | null = null;
 
-  constructor(public name: string, public server: FakeServer, from?: Device, opts: { saveDelay?: number } = {}) {
+  refused: number[] = [];
+  constructor(public name: string, public server: FakeServer, from?: Device, opts: { saveDelay?: number; uid?: string; scope?: (e: SyncOp["entity"]) => { field: string; value: string } | null; isolate?: boolean } = {}) {
+    this.uid = opts.uid ?? "owner";
+    this.scope = opts.scope;
     if (from) {
       this.journal = JSON.parse(JSON.stringify(from.journal));
       this.saved = from.saved ? JSON.parse(JSON.stringify(from.saved)) : null;
@@ -56,14 +60,20 @@ class Device {
         onStatus: () => undefined,
         saveJournal: (j) => { this.journal = JSON.parse(JSON.stringify(j)); },
         saveState: (s) => { this.saved = JSON.parse(JSON.stringify(s)); },
+        onRefused: (ops) => { this.refused.push(ops.length); },
       },
-      { device: () => this.name, newBatchId: () => id(`bat-${this.name}`), online: () => this.online, saveDelay: opts.saveDelay ?? 0, reconcileDelay: 0, retryDelay: 5 },
+      {
+        device: () => this.name, newBatchId: () => id(`bat-${this.name}`), online: () => this.online, saveDelay: opts.saveDelay ?? 0, reconcileDelay: 0, retryDelay: 5,
+        storefront: (opts.uid ?? "owner") === "owner", isolate: Boolean(opts.isolate),
+      },
     );
   }
+  uid: string;
+  scope?: (e: SyncOp["entity"]) => { field: string; value: string } | null;
 
   async boot() {
-    this.engine.loadLocal("owner", this.saved, this.journal);
-    await this.engine.attach(this.server.remote());
+    this.engine.loadLocal(this.uid, this.saved, this.journal);
+    await this.engine.attach(this.server.remote(this.scope, this.uid));
     await settle();
   }
 
@@ -81,8 +91,9 @@ class Device {
     const s = this.engine.snap!;
     const at = new Date().toISOString();
     const saleId = id("sal");
-    const sale = { id: saleId, shopId: s.shop.id, ref: `INV-${saleId}`, customerId: credit?.customerId ?? null, customerName: null, staffId: null, staffName: null, subtotal: 20 * qty, discount: 0, tax: 0, total: 20 * qty, paidCash: credit ? 0 : 20 * qty, paidCard: 0, paidCredit: credit?.amount ?? 0, currency: "MAD", status: credit ? "credit" : "paid", note: null, device: this.name, tabLabel: null, createdAt: at, updatedAt: at };
-    const item = { id: id("sit"), shopId: s.shop.id, saleId, productId: pid, name: pid, qty, displayQty: qty, unit: "piece", factor: 1, price: 20, cost: 12, discount: 0, total: 20 * qty, variant: null, serial: null, updatedAt: at };
+    const shopId = s.shops[0].id;
+    const sale = { id: saleId, shopId, by: this.uid, ref: `INV-${saleId}`, customerId: credit?.customerId ?? null, customerName: null, staffId: null, staffName: null, subtotal: 20 * qty, discount: 0, tax: 0, total: 20 * qty, paidCash: credit ? 0 : 20 * qty, paidCard: 0, paidCredit: credit?.amount ?? 0, currency: "MAD", status: credit ? "credit" : "paid", note: null, device: this.name, tabLabel: null, createdAt: at, updatedAt: at };
+    const item = { id: id("sit"), shopId, by: this.uid, saleId, productId: pid, name: pid, qty, displayQty: qty, unit: "piece", factor: 1, price: 20, cost: 12, discount: 0, total: 20 * qty, variant: null, serial: null, updatedAt: at };
     const products = s.products.map((p) => (p.id === pid ? { ...p, stock: p.stock - qty, updatedAt: at } : p));
     const customers = credit ? s.customers.map((c) => (c.id === credit.customerId ? { ...c, balance: c.balance + credit.amount, updatedAt: at } : c)) : s.customers;
     this.engine.setLocal({ ...s, products, customers, sales: [sale, ...s.sales], saleItems: [item, ...s.saleItems] });
@@ -197,7 +208,7 @@ test("a batch that never reached the server is sent exactly once after a restart
   await settle(6);
   a.kill();
   const a2 = new Device("phone", server, a);
-  a2.engine.loadLocal("owner", a2.saved, a2.journal);
+  a2.engine.loadLocal(a2.uid, a2.saved, a2.journal);
   assert.equal(a2.engine.snap!.products.find((p) => p.id === "p1")!.stock, 8, "restored copy shows the sale while offline");
   server.setOnline(true); // the killed page's request and the restarted app's resend race
   await a2.engine.attach(server.remote());
@@ -220,7 +231,7 @@ test("the saved copy is rebuilt from the journal when its last save was lost", a
   a.saved = savedBefore; // IndexedDB write lost, localStorage journal survived
   const a2 = new Device("phone", server, a);
   a2.online = false;
-  a2.engine.loadLocal("owner", a2.saved, a2.journal);
+  a2.engine.loadLocal(a2.uid, a2.saved, a2.journal);
   assert.equal(a2.engine.snap!.products.find((p) => p.id === "p2")!.stock, 4);
   assert.equal(a2.engine.snap!.sales.length, 1);
   a2.online = true;
@@ -324,4 +335,145 @@ test("the public storefront gets customer-safe data only and follows stock", asy
   a.edit("p1", { active: false });
   await settle(10);
   assert.equal(server.storefront.items.p1, undefined, "inactive → removed from the storefront");
+});
+
+/* ───────────── multi-shop, partial writes and worker devices ───────────── */
+
+/** A stock-only change, the way the app sends it for a sale (lib/store.tsx counterOp). */
+function sellPartial(d: Device, pid: string, qty: number) {
+  const s = d.engine.snap!;
+  const at = new Date().toISOString();
+  const products = s.products.map((p) => (p.id === pid ? { ...p, stock: p.stock - qty, updatedAt: at } : p));
+  d.engine.setLocal({ ...s, products });
+  const p = products.find((x) => x.id === pid)!;
+  d.engine.queue({ id: pid, entity: "products", action: "upsert", merge: true, data: { id: pid, shopId: p.shopId, stock: p.stock, updatedAt: at }, at, device: d.name });
+}
+
+test("a sale's stock change never overwrites a price changed on another device meanwhile", async () => {
+  const { server, a, b } = await shopWithTwoDevices();
+  a.online = false;
+  sellPartial(a, "p1", 2); // offline: sends only id + stock
+  b.edit("p1", { sellPrice: 25, name: "جديد" }); // the owner reprices on the desktop
+  await settle(10);
+  assert.equal(server.row("products", "p1")!.sellPrice, 25);
+  a.online = true;
+  a.engine.setOnline(true);
+  await settle(12);
+  const row = server.row("products", "p1")!;
+  assert.equal(row.stock, 8, "the sale counted");
+  assert.equal(row.sellPrice, 25, "the new price survived the sale");
+  assert.equal(row.name, "جديد");
+  assert.equal(a.product("p1").sellPrice, 25);
+  assert.equal(b.product("p1").stock, 8);
+});
+
+test("a partial op queued after a full edit keeps the edit (one pending row, both changes)", async () => {
+  const { server, a } = await shopWithTwoDevices();
+  a.online = false;
+  a.edit("p1", { sellPrice: 30 });
+  sellPartial(a, "p1", 1);
+  const ops = a.engine.journal.outbox.filter((o) => o.entity === "products");
+  assert.equal(ops.length, 1);
+  assert.equal(ops[0].data.sellPrice, 30, "the edit is still in the pending row");
+  assert.ok(!ops[0].merge, "full row: written whole");
+  a.online = true;
+  a.engine.setOnline(true);
+  await settle(12);
+  assert.equal(server.row("products", "p1")!.sellPrice, 30);
+  assert.equal(server.row("products", "p1")!.stock, 9);
+});
+
+test("a worker's device receives only its shop's catalogue and its own rows", async () => {
+  const { server, a } = await shopWithTwoDevices();
+  a.sell("p1", 1); // the owner's own sale (by: owner)
+  await settle(10);
+  const shopId = a.snap!.shops[0].id;
+  // the shop record carries its own id as shopId (what the worker's listener asks for)
+  a.engine.queue({ id: shopId, entity: "shops", action: "upsert", merge: true, data: { id: shopId, shopId }, at: new Date().toISOString(), device: "phone" });
+  await settle(10);
+  const scope = (e: SyncOp["entity"]) =>
+    e === "staff" ? { field: "uid", value: "w1" }
+      : ["sales", "saleItems", "purchases", "purchaseItems", "payments", "expenses", "shifts", "audit"].includes(e) ? { field: "by", value: "w1" }
+        : { field: "shopId", value: shopId };
+  const w = new Device("tablet", server, undefined, { uid: "w1", scope, isolate: true });
+  await w.boot();
+  await settle(10);
+  assert.equal(w.snap!.products.length, 3, "catalogue of the shop");
+  assert.equal(w.snap!.shops.length, 1);
+  assert.equal(w.snap!.sales.length, 0, "the owner's sale is not sent to the worker");
+  w.sell("p1", 2);
+  await settle(12);
+  assert.equal(w.snap!.sales.length, 1, "his own sale");
+  assert.equal(server.row("products", "p1")!.stock, 7);
+  assert.equal(a.snap!.sales.length, 2, "the owner sees both");
+});
+
+test("a worker's change the rules refuse is dropped alone; his sale still lands", async () => {
+  const { server, a } = await shopWithTwoDevices();
+  const w = new Device("tablet", server, undefined, { uid: "w1", isolate: true });
+  await w.boot();
+  server.refuse = (op, who) => who === "w1" && op.entity === "products" && !op.merge; // may not edit products
+  w.online = false;
+  w.sell("p2", 1); // full product row: refused by the rules
+  w.edit("p1", { sellPrice: 1 });
+  w.online = true;
+  w.engine.setOnline(true);
+  await settle(20);
+  assert.equal(w.engine.status.access, "granted", "the device keeps working");
+  assert.equal([...server.docs.keys()].filter((k) => k.startsWith("sales/")).length, 1, "the sale landed");
+  assert.equal(server.row("products", "p1")!.sellPrice, 20, "the forbidden price change did not");
+  assert.ok(w.refused.reduce((x, y) => x + y, 0) >= 1, "the device was told");
+  assert.equal(w.engine.journal.outbox.length + w.engine.journal.inflight.length, 0);
+  assert.equal(a.snap!.sales.length, 1);
+});
+
+test("when everything a worker sends is refused (account stopped) nothing is dropped", async () => {
+  const { server } = await shopWithTwoDevices();
+  const w = new Device("tablet", server, undefined, { uid: "w1", isolate: true });
+  await w.boot();
+  server.refuse = (_op, who) => who === "w1";
+  w.sell("p1", 1);
+  await settle(20);
+  assert.equal(w.engine.status.access, "denied");
+  assert.ok(pendingCount(w) >= 2, "the sale waits on the device");
+  server.refuse = null; // the owner turns the account back on
+  const w2 = new Device("tablet", server, w, { uid: "w1", isolate: true });
+  await w2.boot();
+  await settle(20);
+  assert.equal(pendingCount(w2), 0);
+  assert.equal([...server.docs.keys()].filter((k) => k.startsWith("sales/")).length, 1, "sent once, after access came back");
+});
+
+const pendingCount = (d: Device) => d.engine.journal.outbox.length + d.engine.journal.inflight.reduce((x, b) => x + b.ops.length, 0);
+
+test("each shop has its own public storefront", async () => {
+  const { server, a } = await shopWithTwoDevices();
+  const at = new Date().toISOString();
+  const s = a.engine.snap!;
+  const shop2 = { ...s.shops[0], id: "shop-2", shopId: "shop-2", publicId: "shop-2", name: "المحل الثاني", createdAt: at, updatedAt: at };
+  const p9 = { ...s.products[0], id: "p9", shopId: "shop-2", name: "منتج المحل الثاني", updatedAt: at };
+  a.engine.setLocal({ ...s, shops: [...s.shops, shop2], products: [p9, ...s.products] });
+  a.engine.queue({ id: "shop-2", entity: "shops", action: "upsert", data: shop2 as unknown as Record<string, unknown>, at, device: "phone" });
+  a.engine.queue({ id: "p9", entity: "products", action: "upsert", data: p9 as unknown as Record<string, unknown>, at, device: "phone" });
+  await settle(20);
+  assert.ok(server.sf("shop-2").items.p9, "the second shop's product is on its own storefront");
+  assert.equal(server.sf("shop-2").shop?.name, "المحل الثاني");
+  assert.equal(server.storefront.items.p9, undefined, "…and not on the first shop's");
+  assert.ok(server.storefront.items.p1, "the first shop keeps its own");
+});
+
+test("after a refused change the worker's screen shows what the cloud holds again", async () => {
+  const { server } = await shopWithTwoDevices();
+  const w = new Device("tablet", server, undefined, { uid: "w1", isolate: true });
+  await w.boot();
+  server.refuse = (op, who) => who === "w1" && op.entity === "products" && !op.merge;
+  w.online = false;
+  w.sell("p1", 1);
+  w.edit("p2", { sellPrice: 1 });
+  w.online = true;
+  w.engine.setOnline(true);
+  await settle(25);
+  assert.equal(w.product("p2").sellPrice, 20, "the refused price is gone from the screen");
+  assert.equal(w.product("p1").stock, 10, "…and so is the refused full-row stock change");
+  assert.equal(w.snap!.sales.length, 1, "his sale stays");
 });

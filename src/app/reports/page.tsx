@@ -10,6 +10,9 @@ import { balanceSheet, capital, cashFlow, dailySeries, deadStock, inRange, kpis,
 import { download } from "@/lib/download";
 import { unitSymbol } from "@/lib/units";
 import { isAdHoc } from "@/lib/cart";
+import { sum2 } from "@/lib/money";
+import { SummaryPanel } from "@/components/Summary";
+import { printNow } from "@/lib/print";
 
 type Preset = "today" | "week" | "month" | "year" | "custom";
 
@@ -43,7 +46,7 @@ export default function ReportsPage() {
       free: (() => {
         const ids = new Set(snap.sales.filter((s) => inRange(s, range)).map((s) => s.id));
         const items = snap.saleItems.filter((i) => ids.has(i.saleId) && isAdHoc(i.productId));
-        return { count: items.length, total: items.reduce((a, i) => a + i.total, 0) };
+        return { count: items.length, total: sum2(items.map((i) => i.total)) };
       })(),
       bs: balanceSheet(snap),
       cf: cashFlow(snap, range),
@@ -95,11 +98,12 @@ export default function ReportsPage() {
         sub={`${t("rep.range")}: ${date(new Date(range.from).toISOString())} → ${date(new Date(Math.min(range.to, Date.now())).toISOString())}`}
         actions={
           <>
-            <Button variant="outline" size="sm" icon="printer" onClick={() => window.print()}>{t("rep.print")}</Button>
+            <Button variant="outline" size="sm" icon="printer" onClick={() => printNow()}>{t("rep.print")}</Button>
             <Button variant="outline" size="sm" icon="download" onClick={exportCSV}>{t("rep.export")}</Button>
           </>
         } />
       <PageBody>
+        <SummaryPanel className="mb-3" />
         <Card className="mb-3 flex flex-wrap items-center gap-2 p-2.5">
           <Segmented size="sm" value={preset} onChange={(v) => setPreset(v)}
             options={[
@@ -340,13 +344,14 @@ export default function ReportsPage() {
                 <PLRow label={t("bs.payables")} value={money(data.bs.payables)} />
                 <PLRow label={t("bs.paidIn")} value={money(data.bs.paidInCapital)} />
                 <PLRow label={t("bs.retained")} value={money(data.bs.retainedEarnings)} />
+                {Math.abs(data.bs.adjustments) >= 0.01 ? <PLRow label={t("bs.adjustments")} value={money(data.bs.adjustments)} /> : null}
                 <PLRow label={t("bs.total")} value={money(data.bs.liabilitiesAndEquity)} bold big />
               </div>
             </div>
             <p className={cx("mt-2.5 flex items-center gap-2 rounded-xl px-3 py-2 text-[11.5px] font-extrabold",
               data.bs.balanced ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-300" : "bg-amber-50 text-amber-800 dark:bg-amber-500/10 dark:text-amber-200")}>
               <Icon name={data.bs.balanced ? "shield" : "alert"} size={14} />
-              {data.bs.balanced ? t("bs.balanced") : `${t("bs.notBalanced")}: ${money(data.bs.totalAssets - data.bs.liabilitiesAndEquity)}`}
+              {data.bs.balanced ? t("bs.balanced") : `${t("bs.adjustmentsNote")}: ${money(data.bs.adjustments)}`}
               <span className="tnum ms-auto">{t("bs.inventory")} @ {t("inv.sell")}: {money(data.bs.retailValue)}</span>
             </p>
           </SectionCard>
@@ -356,12 +361,12 @@ export default function ReportsPage() {
               <PLRow label={t("bs.opening")} value={money(data.cf.opening)} />
               <div className="rounded-2xl bg-emerald-50/70 p-2 dark:bg-emerald-500/[0.08]">
                 <p className="mb-1 text-[10.5px] font-extrabold text-emerald-700 dark:text-emerald-300">+ {t("bs.inflows")}</p>
-                <PLRow label={t("rep.cashSales")} value={money(data.cf.cashSales)} />
+                <PLRow label={t("bs.salesIn")} value={money(data.cf.cashSales)} />
                 <PLRow label={t("led.collect")} value={money(data.cf.collected)} />
               </div>
               <div className="rounded-2xl bg-rose-50/70 p-2 dark:bg-rose-500/[0.08]">
                 <p className="mb-1 text-[10.5px] font-extrabold text-rose-700 dark:text-rose-300">− {t("bs.outflows")}</p>
-                <PLRow label={t("pur.title")} value={money(data.cf.cashPurchases)} />
+                <PLRow label={t("bs.purchasesOut")} value={money(data.cf.cashPurchases)} />
                 <PLRow label={t("act.paySupplier")} value={money(data.cf.paidToSuppliers)} />
                 <PLRow label={t("exp.title")} value={money(data.cf.expenses)} />
                 {data.cf.refunds > 0 ? <PLRow label={t("bs.refunds")} value={money(data.cf.refunds)} /> : null}

@@ -1,5 +1,6 @@
 "use client";
 
+import { decimalInput } from "@/lib/money";
 import React, { useMemo, useState } from "react";
 import { useI18n } from "@/lib/i18n";
 import { useStore, uid } from "@/lib/store";
@@ -19,7 +20,7 @@ const CATS = [
 
 export default function ExpensesPage() {
   const { t, money, num, date } = useI18n();
-  const { snap, upsert, remove, notify, currentStaffId } = useStore();
+  const { snap, upsert, remove, notify, currentStaffId, can } = useStore();
   const [open, setOpen] = useState(false);
   const [form, setForm] = useState({ category: "rent", amount: "", method: "cash" as "cash" | "bank", note: "" });
   const [period, setPeriod] = useState<"today" | "month" | "all">("month");
@@ -89,7 +90,7 @@ export default function ExpensesPage() {
                         <TD className="text-[11.5px] font-bold text-ink-500">{snap.staff.find((s) => s.id === e.staffId)?.name ?? "—"}</TD>
                         <TD align="end" className="tnum text-[12.5px] font-extrabold text-rose-600">{money(e.amount)}</TD>
                         <TD align="center">
-                          <Button size="xs" variant="ghost" icon="trash" onClick={() => { if (confirm(t("common.confirmDelete"))) { remove("expenses", e.id, `حذف مصروف ${e.amount}`); notify(t("common.delete"), "warn"); } }} />
+                          {can("canDelete") ? <Button size="xs" variant="ghost" icon="trash" onClick={() => { if (confirm(t("common.confirmDelete"))) { remove("expenses", e.id, `حذف مصروف ${e.amount}`); notify(t("common.delete"), "warn"); } }} /> : null}
                         </TD>
                       </tr>
                     );
@@ -150,7 +151,7 @@ export default function ExpensesPage() {
               </button>
             ))}
           </div>
-          <Field label={t("common.amount")} required><Input value={form.amount} inputMode="decimal" onChange={(e) => setForm({ ...form, amount: e.target.value.replace(/[^\d.]/g, "") })} className="tnum text-lg font-extrabold" autoFocus /></Field>
+          <Field label={t("common.amount")} required><Input value={form.amount} inputMode="decimal" onChange={(e) => setForm({ ...form, amount: decimalInput(e.target.value) })} className="tnum text-lg font-extrabold" autoFocus /></Field>
           <Field label={t("pos.method")}>
             <div className="grid grid-cols-2 gap-1.5">
               {(["cash", "bank"] as const).map((m) => (

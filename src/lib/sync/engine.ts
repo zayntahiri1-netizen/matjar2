@@ -3,11 +3,12 @@
  * changes and the live Firestore listeners in step. React-free, so the same
  * engine is exercised by tests/sync-engine.test.ts against an in-memory server.
  */
-import type { Entity, Snapshot, SyncOp } from "@/lib/types";
+import type { Entity, Lists, SyncOp } from "@/lib/types";
 import { ENTITIES } from "@/lib/types";
+import { homeShopId } from "@/lib/shops";
 import {
-  applyRemote, dropBatch, emptyJournal, findRow, keyOf, mergeOp, normalizeOrder, pendingOps, replayOp,
-  returnBatch, storefrontDiff, takeBatch, type PendingOp, type RemoteDoc, type Row, type Storefront,
+  applyRemote, dropBatch, emptyJournal, findRow, keyOf, listKey, mergeOp, normalizeOrder, pendingOps, replayOp,
+  returnBatch, storefrontDiff, storefrontShops, takeBatch, type InflightBatch, type PendingOp, type RemoteDoc, type Row, type Storefront,
   type StorefrontPatch, type SyncJournal,
 } from "./core";
 import { errorCode, type Remote } from "./remote";
@@ -18,7 +19,9 @@ export type Setup = "unknown" | "choose" | "ready";
 export type SavedState = {
   v: 2;
   uid: string;
-  snap: Snapshot;
+  /** what this copy holds: "owner" (every shop) or the shop of a worker account */
+  scope?: string;
+  snap: Lists;
   cursors: Partial<Record<Entity, number>>;
   /** every journal op with seq ≤ appliedSeq is already contained in snap */
   appliedSeq: number;
@@ -36,7 +39,7 @@ export type EngineStatus = {
 };
 
 export type EngineHooks = {
-  onSnapshot(s: Snapshot | null): void;
+  onSnapshot(s: Lists | null): void;
   onJournal(j: SyncJournal): void;
   onStatus(s: EngineStatus): void;
   /** must be synchronous (localStorage) — the journal is the safety net for every sale */
@@ -44,6 +47,8 @@ export type EngineHooks = {
   saveState(s: SavedState): unknown;
   /** first complete download from the server finished */
   onReady?(): void;
+  /** changes the server refused one by one (no permission): they were dropped */
+  onRefused?(ops: PendingOp[]): void;
 };
 
 export type EngineOptions = {
@@ -54,24 +59,34 @@ export type EngineOptions = {
   saveDelay?: number;
   reconcileDelay?: number;
   retryDelay?: number;
+  /** keep the public storefront documents in step (owner devices only; workers may not write them) */
+  storefront?: boolean;
+  /**
+   * A refused batch is retried op by op, and only the ops refused on their own are dropped
+   * (worker devices: one change outside the worker's permissions must not hold back his sales).
+   * When every op is refused the account has no access at all: nothing is dropped.
+   */
+  isolate?: boolean;
 };
 
 const now = () => new Date().toISOString();
 
 export class SyncEngine {
-  snap: Snapshot | null = null;
+  snap: Lists | null = null;
   journal: SyncJournal = emptyJournal();
   status: EngineStatus = { connected: true, pushing: false, ready: false, lastSync: null, access: "unknown", setup: "unknown", error: null };
 
-  private prev: Snapshot | null = null;
+  private prev: Lists | null = null;
   private cursors: Partial<Record<Entity, number>> = {};
   private uid: string | null = null;
+  private scope = "";
   private remote: Remote | null = null;
   private listeners = new Map<string, () => void>();
   private loaded = new Set<Entity>();
   private sent = new Set<string>();
   private cleared = new Map<string, Set<string>>();
-  private storefront: Storefront | null = null;
+  /** public storefront documents as last read, by publicId */
+  private storefronts = new Map<string, Storefront>();
   private pushing = false;
   private again = false;
   private kickQueued = false;
@@ -87,11 +102,13 @@ export class SyncEngine {
   /* ───────────── local state ───────────── */
 
   /** Restores the saved copy and replays journal ops the copy does not contain yet. */
-  loadLocal(uid: string, saved: SavedState | null | undefined, journal: SyncJournal | null | undefined) {
+  loadLocal(uid: string, saved: SavedState | null | undefined, journal: SyncJournal | null | undefined, scope = "") {
     this.uid = uid;
+    this.scope = scope;
     this.journal = journal ?? emptyJournal();
     this.index = null;
-    const mine = saved && saved.v === 2 && saved.uid === uid ? saved : null;
+    // a copy made for another account, or for another shop of this worker, is not used
+    const mine = saved && saved.v === 2 && saved.uid === uid && (saved.scope ?? "") === scope && Array.isArray(saved.snap?.shops) ? saved : null;
     let snap = mine?.snap ?? null;
     this.cursors = mine?.cursors ?? {};
     if (snap) {
@@ -105,11 +122,12 @@ export class SyncEngine {
   }
 
   /** Called by every local mutation before it queues its ops. */
-  setLocal(next: Snapshot) {
+  setLocal(next: Lists) {
     this.prev = this.snap;
     this.snap = next;
     this.hooks.onSnapshot(next);
     this.scheduleSave();
+    if (this.remote) this.listenStorefronts(); // a shop added on this device gets its storefront
     this.scheduleReconcile();
   }
 
@@ -121,31 +139,25 @@ export class SyncEngine {
     this.kick();
   }
 
-  /** Makes the cloud equal to `next` (backup restore, demo reset, empty start). */
-  replaceAll(next: Snapshot) {
+  /** Makes the cloud equal to `next` (backup restore, demo reset, empty start) — every shop. */
+  replaceAll(next: Lists) {
     const before = this.snap;
     const target = normalizeOrder(next);
     this.setLocal(target);
     const at = now();
     const device = this.opts.device();
     const ops: SyncOp[] = [];
-    if (before?.shop?.id && before.shop.id !== target.shop.id) {
-      // only one live shop record may exist, otherwise devices could flip between two
-      ops.push({ id: before.shop.id, entity: "shops", action: "delete", data: { id: before.shop.id }, at, device });
-    }
     if (before) {
       for (const entity of ENTITIES) {
-        if (entity === "shops") continue;
-        const keep = new Set(((target[entity as keyof Snapshot] ?? []) as unknown as Row[]).map((r) => String(r.id)));
-        for (const r of (before[entity as keyof Snapshot] ?? []) as unknown as Row[]) {
-          if (!keep.has(String(r.id))) ops.push({ id: String(r.id), entity, action: "delete", data: { id: r.id }, at, device });
+        const k = listKey(entity);
+        const keep = new Set(((target[k] ?? []) as unknown as Row[]).map((r) => String(r.id)));
+        for (const r of (before[k] ?? []) as unknown as Row[]) {
+          if (!keep.has(String(r.id))) ops.push({ id: String(r.id), entity, action: "delete", data: { id: r.id, shopId: r.shopId, by: r.by }, at, device });
         }
       }
     }
-    ops.push({ id: target.shop.id, entity: "shops", action: "upsert", data: target.shop as unknown as Row, at, device });
     for (const entity of ENTITIES) {
-      if (entity === "shops") continue;
-      for (const r of (target[entity as keyof Snapshot] ?? []) as unknown as Row[]) {
+      for (const r of (target[listKey(entity)] ?? []) as unknown as Row[]) {
         ops.push({ id: String(r.id), entity, action: "upsert", data: r, at, device });
       }
     }
@@ -164,6 +176,7 @@ export class SyncEngine {
   /** Forgets everything local (sign-out). */
   clearLocal() {
     this.detach();
+    this.uid = null;
     this.snap = null;
     this.prev = null;
     this.cursors = {};
@@ -201,7 +214,7 @@ export class SyncEngine {
   }
 
   /** First set-up of an empty store: `seed` is the demo shop or an empty shop. */
-  async setupStore(mode: "demo" | "empty", seed: Snapshot) {
+  async setupStore(mode: "demo" | "empty", seed: Lists) {
     const remote = this.remote;
     if (!remote) return;
     const claimed = await remote.claimStore({ mode, by: this.opts.device(), uid: this.uid });
@@ -218,7 +231,7 @@ export class SyncEngine {
     this.loaded.clear();
     this.sent.clear();
     this.cleared.clear();
-    this.storefront = null;
+    this.storefronts.clear();
     for (const t of this.timers) clearTimeout(t);
     this.timers.clear();
     this.saveTimer = this.reconcileTimer = this.retryTimer = null;
@@ -235,10 +248,20 @@ export class SyncEngine {
     const remote = this.remote;
     if (!remote) return;
     for (const entity of ENTITIES) this.listenEntity(entity);
-    if (!this.listeners.has("storefront")) {
-      this.listeners.set("storefront", remote.listenStorefront(
-        (sf) => { this.storefront = sf; this.scheduleReconcile(); },
-        (code) => this.onListenError("storefront", code),
+    this.listenStorefronts();
+  }
+
+  /** One listener per shop storefront (owner devices). New shops get theirs as soon as they appear. */
+  private listenStorefronts() {
+    const remote = this.remote;
+    if (!remote || this.opts.storefront === false || !this.snap) return;
+    for (const { publicId } of storefrontShops(this.snap)) {
+      const name = `storefront:${publicId}`;
+      if (this.listeners.has(name)) continue;
+      this.listeners.set(name, remote.listenStorefront(
+        publicId,
+        (sf) => { this.storefronts.set(publicId, sf); this.scheduleReconcile(); },
+        (code) => this.onListenError(name, code),
       ));
     }
   }
@@ -266,7 +289,7 @@ export class SyncEngine {
     const gen = this.generation;
     this.later(() => {
       if (gen !== this.generation) return;
-      if (name === "storefront") this.startListeners();
+      if (name.startsWith("storefront:")) this.listenStorefronts();
       else this.listenEntity(name as Entity);
     }, this.opts.retryDelay ?? 10_000);
   }
@@ -289,6 +312,7 @@ export class SyncEngine {
       this.cursors[entity] = max;
       this.hooks.onSnapshot(next);
       this.scheduleSave();
+      if (entity === "shops") this.listenStorefronts();
       if (entity === "products" || entity === "categories" || entity === "shops") this.scheduleReconcile();
     }
     if (!fromCache) {
@@ -299,14 +323,14 @@ export class SyncEngine {
       if (ready && !wasReady) {
         this.hooks.onReady?.();
         this.scheduleReconcile();
-        if (!this.snap?.shop?.id) void this.recheckEmpty();
+        if (!this.snap?.shops?.length) void this.recheckEmpty();
       }
     }
   }
 
   private async recheckEmpty() {
     try {
-      if ((await this.remote?.storeState()) === "empty" && !this.snap?.shop?.id) this.setStatus({ setup: "choose" });
+      if ((await this.remote?.storeState()) === "empty" && !this.snap?.shops?.length) this.setStatus({ setup: "choose" });
     } catch { /* stay as is */ }
   }
 
@@ -367,6 +391,18 @@ export class SyncEngine {
           batch = t.batch;
         }
         this.sent.add(batch.batchId);
+        if (batch.isolate) {
+          const r = await this.sendOneByOne(remote, batch);
+          if (gen !== this.generation) break;
+          if (r === "retry") { this.sent.delete(batch.batchId); this.scheduleRetry(); break; }
+          if (r === "denied") {
+            this.sent.delete(batch.batchId);
+            this.setJournal(returnBatch(this.journal, batch.batchId));
+            this.setStatus({ access: "denied", error: "permission-denied" });
+            break;
+          }
+          continue;
+        }
         try {
           await remote.commit(batch, this.opts.device());
           this.finishBatch(batch.batchId);
@@ -375,10 +411,15 @@ export class SyncEngine {
           const code = errorCode(e);
           this.sent.delete(batch.batchId);
           if (code === "permission-denied") {
-            // either this exact batch already landed (its receipt exists) or the account has no access
+            // either this exact batch already landed (its receipt exists) or something in it is not allowed
             let applied = false;
             try { applied = await remote.batchApplied(batch.batchId); } catch { /* unknown */ }
             if (applied) { this.finishBatch(batch.batchId); continue; }
+            if (this.opts.isolate && batch.ops.length > 1) {
+              // remembered in the journal first: after a restart the ops go one by one too, never twice
+              this.setJournal({ ...this.journal, inflight: this.journal.inflight.map((b) => (b.batchId === batch!.batchId ? { ...b, isolate: true } : b)) });
+              continue;
+            }
             this.setJournal(returnBatch(this.journal, batch.batchId));
             this.setStatus({ access: "denied", error: code });
             break;
@@ -401,6 +442,63 @@ export class SyncEngine {
     }
   }
 
+  /**
+   * Sends the ops of a refused batch one at a time, each with its own receipt (batchId-i), so a
+   * repeat after a crash skips the ones already applied. Ops refused on their own are dropped.
+   */
+  private async sendOneByOne(remote: Remote, batch: InflightBatch): Promise<"done" | "retry" | "denied"> {
+    const refused: PendingOp[] = [];
+    let accepted = 0;
+    for (let i = 0; i < batch.ops.length; i++) {
+      const sub: InflightBatch = { batchId: `${batch.batchId}-${i}`, ops: [batch.ops[i]], at: batch.at };
+      try {
+        await remote.commit(sub, this.opts.device());
+        accepted++;
+      } catch (e) {
+        const code = errorCode(e);
+        if (code !== "permission-denied") return "retry";
+        let applied = false;
+        try { applied = await remote.batchApplied(sub.batchId); } catch { return "retry"; }
+        if (applied) accepted++;
+        else refused.push(batch.ops[i]);
+      }
+    }
+    if (!accepted) return "denied";
+    this.finishBatch(batch.batchId);
+    this.setStatus({ lastSync: now(), error: null, connected: true });
+    if (refused.length) {
+      this.forgetRefused(refused);
+      this.hooks.onRefused?.(refused);
+    }
+    return "done";
+  }
+
+  /**
+   * The screen still shows the refused changes: take those rows out and read their lists again
+   * from the server, so the device shows what the cloud really holds.
+   */
+  private forgetRefused(refused: PendingOp[]) {
+    if (this.snap) {
+      let snap = this.snap;
+      for (const op of refused) {
+        const k = listKey(op.entity);
+        const id = String(op.data?.id ?? op.id);
+        if (this.pendingFor(keyOf(op)).length) continue; // a newer local change of the row is still on its way
+        snap = { ...snap, [k]: ((snap[k] ?? []) as unknown as Row[]).filter((r) => r.id !== id) } as Lists;
+      }
+      this.snap = snap;
+      this.prev = snap;
+      this.hooks.onSnapshot(snap);
+      this.scheduleSave();
+    }
+    for (const entity of new Set(refused.map((o) => o.entity))) {
+      this.cursors[entity] = 0;
+      this.listeners.get(entity)?.();
+      this.listeners.delete(entity);
+      this.listenEntity(entity);
+    }
+  }
+
   private finishBatch(batchId: string) {
     this.setJournal(dropBatch(this.journal, batchId));
     this.cleared.delete(batchId);
@@ -419,25 +517,29 @@ export class SyncEngine {
     this.reconcileTimer = this.later(() => { this.reconcileTimer = null; void this.reconcile(); }, this.opts.reconcileDelay ?? 2500);
   }
 
-  /** Publishes customer-safe product data whenever it differs from what the storefront shows. */
+  /** Publishes customer-safe product data of every shop whenever it differs from what its storefront shows. */
   async reconcile() {
     const remote = this.remote;
-    if (!remote || !this.status.ready || this.status.access !== "granted" || !this.storefront || !this.snap?.shop?.id) return;
+    if (!remote || this.opts.storefront === false || !this.status.ready || this.status.access !== "granted" || !this.snap?.shops?.length) return;
     if (this.opts.online && !this.opts.online()) return;
-    const patch: StorefrontPatch | null = storefrontDiff(this.snap, this.storefront);
-    if (!patch) return;
-    try {
-      await remote.writeStorefront(patch);
-      const sf = this.storefront;
-      if (sf) {
+    const snap = this.snap;
+    const home = homeShopId(snap);
+    for (const { publicId, shop } of storefrontShops(snap)) {
+      const sf = this.storefronts.get(publicId);
+      if (!sf) continue; // not read yet: its listener calls back here
+      const patch: StorefrontPatch | null = storefrontDiff(snap, shop, sf, home);
+      if (!patch) continue;
+      try {
+        await remote.writeStorefront(publicId, patch);
         const items = { ...sf.items };
         for (const [k, v] of Object.entries(patch.items)) { if (v) items[k] = v; else delete items[k]; }
         const categories = { ...sf.categories };
         for (const [k, v] of Object.entries(patch.categories)) { if (v) categories[k] = v; else delete categories[k]; }
-        this.storefront = { shop: patch.shop ?? sf.shop, items, categories };
+        this.storefronts.set(publicId, { shop: patch.shop ?? sf.shop, items, categories });
+      } catch {
+        this.later(() => this.scheduleReconcile(), this.opts.retryDelay ?? 15_000);
+        return;
       }
-    } catch {
-      this.later(() => this.scheduleReconcile(), this.opts.retryDelay ?? 15_000);
     }
   }
 
@@ -457,7 +559,7 @@ export class SyncEngine {
 
   saveNow() {
     if (!this.uid || !this.snap) return;
-    this.hooks.saveState({ v: 2, uid: this.uid, snap: this.snap, cursors: { ...this.cursors }, appliedSeq: this.journal.seq, savedAt: now() });
+    this.hooks.saveState({ v: 2, uid: this.uid, scope: this.scope, snap: this.snap, cursors: { ...this.cursors }, appliedSeq: this.journal.seq, savedAt: now() });
   }
 
   private setStatus(patch: Partial<EngineStatus>) {

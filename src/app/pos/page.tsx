@@ -3,8 +3,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useI18n } from "@/lib/i18n";
 import { useStore } from "@/lib/store";
-import { MARGIN_PRESETS, cartTotals, costFromMargin, factorFor, freeLine, isAdHoc, lineFrom, lineTotal, priceFor, profitOf, quickCash, stockIn, unitOptions } from "@/lib/cart";
-import type { CartLine, Product, Sale, SaleTab } from "@/lib/types";
+import { MARGIN_PRESETS, amountLine, cartTotals, costFromMargin, factorFor, freeLine, isAdHoc, isMeasured, lineFrom, lineTotal, priceFor, profitOf, qtyForAmount, quickCash, stockIn, unitOptions } from "@/lib/cart";
+import { decimalInput, round2, round3 } from "@/lib/money";
+import type { CartLine, Product, Sale, SaleItem, SaleTab } from "@/lib/types";
 import Link from "next/link";
 import { FAMILIES, UNITS, unitSymbol } from "@/lib/units";
 import { Badge, Button, Card, EmptyState, Field, Icon, IconButton, Input, Keypad, Modal, SearchInput, Segmented, Select, Sheet, cx } from "@/components/ui";
@@ -17,7 +18,7 @@ export default function POSPage() {
   const { t, money, num, qtyNum, lang, numbering, unitName } = useI18n();
   const {
     snap, tabs, activeTabId, setActiveTab, newTab, closeTab, renameTab, updateTab, addLine, updateLine,
-    removeLine, clearTab, recordSale, openProduct, currentStaffId, setCurrentStaff, notify, device,
+    removeLine, clearTab, recordSale, openProduct, currentStaffId, setCurrentStaff, notify, device, session, can, isOwner,
   } = useStore();
 
   const tab = useMemo(() => tabs.find((x) => x.id === activeTabId) ?? tabs[0], [tabs, activeTabId]);
@@ -31,16 +32,19 @@ export default function POSPage() {
   const [editLine, setEditLine] = useState<CartLine | null>(null);
   const [variantFor, setVariantFor] = useState<Product | null>(null);
   const [scanOpen, setScanOpen] = useState(false);
-  const [done, setDone] = useState<{ sale: Sale; lines: CartLine[] } | null>(null);
+  const [done, setDone] = useState<{ sale: Sale; items: SaleItem[]; change: number; toDebt: number } | null>(null);
   const [pinGate, setPinGate] = useState(false);
   const [freeOpen, setFreeOpen] = useState(false);
   const searchRef = useRef<HTMLInputElement>(null);
 
   const snapRef = useRef(snap);
   snapRef.current = snap;
-  const staff = snap?.staff.find((s) => s.id === currentStaffId) ?? snap?.staff[0] ?? null;
-  const canDiscount = staff ? staff.role === "owner" || staff.perms.canDiscount : true;
-  const seeCost = staff ? staff.perms.seeCost : true;
+  const staff = snap?.staff.find((s) => s.id === currentStaffId) ?? (isOwner ? snap?.staff.find((s) => s.role === "owner") ?? snap?.staff[0] : null) ?? null;
+  // a worker account: its own permissions; the owner's device: the cashier picked with his PIN
+  const worker = session?.kind === "worker";
+  const canDiscount = worker ? can("canDiscount") : staff ? staff.role === "owner" || staff.perms.canDiscount : true;
+  const seeCost = worker ? can("seeCost") : staff ? staff.perms.seeCost : true;
+  const canDebt = worker ? can("canManageDebt") : true;
   const shop = snap?.shop;
   const totals = cartTotals(tab?.lines ?? [], tab?.discount ?? 0, Boolean(tab?.discountIsPct), Boolean(shop?.taxEnabled), shop?.taxRate ?? 0);
 
@@ -75,7 +79,7 @@ export default function POSPage() {
       });
       if (!p) return;
       const tabId = activeTabId || tabs[0]?.id || newTab();
-      addLine(tabId, { ...lineFrom(p, { unit, qty: opts?.qty ?? 1, price: amount }), noMerge: true, free: true });
+      addLine(tabId, { ...lineFrom(p, { unit, qty: opts?.qty ?? 1, price: amount }), cost, noMerge: true, free: true });
       if (!opts?.silent) notify(`${money(amount * (opts?.qty ?? 1))} → ${t("pos.cart")}`);
     },
     [openProduct, t, activeTabId, tabs, newTab, addLine, notify, money],
@@ -106,42 +110,38 @@ export default function POSPage() {
     [addLine, tab, device],
   );
 
+  /**
+   * `received` = cash handed over (more than the invoice: change, or — for a customer, when chosen —
+   * a payment on his old debt), `card` = card / transfer.
+   */
   const finish = useCallback(
-    (mode: Exclude<PayMode, null>, paidCash: number, paidCard: number, customerId: string | null) => {
+    (mode: Exclude<PayMode, null>, received: number, card: number, customerId: string | null, excessToDebt = false) => {
       if (!tab || !snap || !tab.lines.length) return;
       const customer = snap.customers.find((c) => c.id === customerId) ?? null;
-      const paidCredit = Math.max(0, totals.total - paidCash - paidCard);
-      if (paidCredit > 0 && !customer) {
+      const credit = round2(Math.max(0, totals.total - Math.min(card, totals.total) - received));
+      if (credit > 0 && !customer) {
         notify(t("pos.customerRequired"), "warn");
         setPayMode("credit");
         return;
       }
-      if (customer && customer.creditLimit > 0 && customer.balance + paidCredit > customer.creditLimit) {
-        notify(`${t("pos.overLimit")} · ${money(customer.balance + paidCredit - customer.creditLimit)}`, "err");
+      if (customer && customer.creditLimit > 0 && customer.balance + credit > customer.creditLimit) {
+        notify(`${t("pos.overLimit")} · ${money(customer.balance + credit - customer.creditLimit)}`, "err");
       }
       const res = recordSale({
         lines: tab.lines, discount: tab.discount, discountIsPct: tab.discountIsPct,
         customerId: customer?.id ?? null, customerName: customer?.name ?? null, note: tab.note,
-        tax: totals.tax, paidCash, paidCard, paidCredit, tabLabel: tab.label,
+        received, card, excessToDebt: excessToDebt && Boolean(customer) && canDebt, tabLabel: tab.label,
       });
-      if (!res) return;
-      const sale = {
-        id: res.saleId, shopId: snap.shop.id, ref: res.ref, customerId: customer?.id ?? null,
-        customerName: customer?.name ?? null, staffId: currentStaffId, staffName: staff?.name ?? null,
-        subtotal: totals.subtotal, discount: totals.discount, tax: totals.tax, total: res.total,
-        paidCash, paidCard, paidCredit, currency: snap.shop.currency,
-        status: paidCredit > 0 ? (paidCash + paidCard > 0 ? "partial" : "credit") : "paid",
-        note: tab.note ?? null, device, tabLabel: tab.label,
-        createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
-      } as Sale;
-      setDone({ sale, lines: tab.lines });
+      if (!res) { notify(t("pos.customerRequired"), "warn"); return; }
+      void mode;
+      setDone({ sale: res.sale, items: res.items, change: res.change, toDebt: res.toDebt });
       clearTab(tab.id);
       setPayMode(null);
       setCartOpen(false);
       setReceived("");
-      notify(`${t("pos.done")} · ${res.ref}`);
+      notify(`${t("pos.done")} · ${res.ref}${res.change > 0 ? ` · ${t("pos.change")} ${money(res.change)}` : ""}`);
     },
-    [tab, snap, totals, recordSale, clearTab, notify, t, money],
+    [tab, snap, totals, recordSale, clearTab, notify, t, money, canDebt],
   );
 
   /* deep link: /pos?free=1 opens the open-amount (no product) dialog */
@@ -312,12 +312,12 @@ export default function POSPage() {
                   {t("free.manual")}
                 </button>
                 {freeMargin === "manual" ? (
-                  <input value={freeCost} onChange={(e) => setFreeCost(e.target.value.replace(/[^\d.]/g, ""))} inputMode="decimal"
+                  <input value={freeCost} onChange={(e) => setFreeCost(decimalInput(e.target.value))} inputMode="decimal"
                     placeholder={t("free.manualCost")}
                     className="tnum h-7 w-32 rounded-lg border border-ink-200 bg-white px-2 text-[11px] font-extrabold outline-none focus:border-mint-500 dark:border-white/10 dark:bg-ink-900" />
                 ) : null}
                 {Number(freeAmount.replace(",", ".")) > 0 ? (() => {
-                  const price = Number(freeAmount.replace(/[^\d.]/g, "")) || 0;
+                  const price = Number(decimalInput(freeAmount)) || 0;
                   const cost = freeMargin === "manual" ? Number(freeCost || 0) : costFromMargin(price, freeMargin);
                   return (
                     <span className="tnum ms-auto flex items-center gap-2 text-[10.5px] font-extrabold">
@@ -393,9 +393,9 @@ export default function POSPage() {
             onRemove={(id) => removeLine(tab.id, id)}
             onQty={(id, delta) => {
               const l = tab.lines.find((x) => x.id === id);
-              if (l) updateLine(tab.id, id, { displayQty: Math.max(0.001, Number((l.displayQty + delta).toFixed(3))) });
+              if (l) updateLine(tab.id, id, { displayQty: Math.max(0.001, round3(l.displayQty + delta)), amount: null });
             }}
-            onPay={(m) => { if (!currentStaffId && snap.staff.length > 1) setPinGate(true); setPayMode(m); }}
+            onPay={(m) => { if (!worker && !currentStaffId && snap.staff.length > 1) setPinGate(true); setPayMode(m); }}
             onClear={() => clearTab(tab.id)}
           />
         </aside>
@@ -411,7 +411,7 @@ export default function POSPage() {
           </span>
           <Icon name="chevronDown" size={18} className="shrink-0 rotate-180 opacity-60" />
         </button>
-        <Button size="lg" variant="mint" icon="cash" className="shrink-0" onClick={() => { if (!tab.lines.length) return; if (!currentStaffId) setPinGate(true); setPayMode("cash"); }}>
+        <Button size="lg" variant="mint" icon="cash" className="shrink-0" onClick={() => { if (!tab.lines.length) return; if (!worker && !currentStaffId) setPinGate(true); setPayMode("cash"); }}>
           {t("pos.payCash")}
         </Button>
       </div>
@@ -427,9 +427,9 @@ export default function POSPage() {
           onRemove={(id) => removeLine(tab.id, id)}
           onQty={(id, delta) => {
             const l = tab.lines.find((x) => x.id === id);
-            if (l) updateLine(tab.id, id, { displayQty: Math.max(0.001, Number((l.displayQty + delta).toFixed(3))) });
+            if (l) updateLine(tab.id, id, { displayQty: Math.max(0.001, round3(l.displayQty + delta)), amount: null });
           }}
-          onPay={(m) => { setCartOpen(false); if (!currentStaffId) setPinGate(true); setPayMode(m); }}
+          onPay={(m) => { setCartOpen(false); if (!worker && !currentStaffId) setPinGate(true); setPayMode(m); }}
           onClear={() => clearTab(tab.id)}
         />
       </Sheet>
@@ -481,10 +481,11 @@ export default function POSPage() {
 
       {payMode === "credit" ? (
         <CreditModal
-          total={totals.total} customers={snap.customers} selectedId={tab.customerId} money={money} t={t} num={num}
+          total={totals.total} customers={snap.customers.map((c) => ({ ...c, balance: canDebt ? c.balance : 0 }))} selectedId={tab.customerId} money={money} t={t} num={num}
           onSelect={(id) => updateTab(tab.id, { customerId: id, customerName: snap.customers.find((c) => c.id === id)?.name ?? null })}
           onClose={() => setPayMode(null)}
-          onConfirm={(id, partCash) => finish("credit", partCash, 0, id)}
+          canDebt={canDebt}
+          onConfirm={(id, partCash) => finish("credit", partCash, 0, id, true)}
         />
       ) : null}
 
@@ -497,9 +498,9 @@ export default function POSPage() {
       ) : null}
 
       {/* ── staff PIN gate ───────────────────────────────────── */}
-      <Modal open={pinGate} onClose={() => setPinGate(false)} title={t("pos.selectStaff")} sub={t("pos.enterPin")} size="sm" icon="lock">
+      <Modal open={pinGate && !worker} onClose={() => setPinGate(false)} title={t("pos.selectStaff")} sub={t("pos.enterPin")} size="sm" icon="lock">
         <div className="space-y-2">
-          {snap.staff.map((s) => (
+          {snap.staff.filter((s) => s.active !== false && !s.uid).map((s) => (
             <button key={s.id} onClick={() => { setCurrentStaff(s.id); setPinGate(false); notify(`${s.emoji ?? ""} ${s.name}`); }}
               className="flex w-full items-center gap-3 rounded-2xl border border-ink-200 p-3 text-start transition hover:border-brand-500 dark:border-white/10">
               <span className="grid size-10 place-items-center rounded-xl text-xl" style={{ background: `${s.color}22` }}>{s.emoji ?? "👤"}</span>
@@ -605,7 +606,8 @@ function CartPanel({ tab, totals, t, money, num, customers, canDiscount, seeCost
                     {isAdHoc(l.productId) ? <Badge tone="amber">{t("free.badge")}</Badge> : null}
                   </span>
                   <span className="tnum block truncate text-[10.5px] font-bold text-ink-400">
-                    {money(l.price)} / {unitSymbol(l.unit)}
+                    {l.amount ? `${t("sell.byAmount")} ${money(l.amount)} · ` : ""}
+                    {Math.abs(l.price * 100 - Math.round(l.price * 100)) > 1e-9 ? num(l.price, 4) : money(l.price)} / {unitSymbol(l.unit)}
                     {l.variant ? ` · ${l.variant}` : ""}
                     {l.discount > 0 ? ` · −${money(l.discount)}` : ""}
                   </span>
@@ -633,7 +635,7 @@ function CartPanel({ tab, totals, t, money, num, customers, canDiscount, seeCost
               <div className="flex items-center gap-1">
                 <input
                   value={String(tab.discount || "")}
-                  onChange={(e) => onUpdateTab({ discount: Number(e.target.value.replace(/[^\d.]/g, "")) || 0 })}
+                  onChange={(e) => onUpdateTab({ discount: Number(decimalInput(e.target.value)) || 0 })}
                   placeholder="0"
                   className="tnum h-8 w-20 rounded-lg border border-ink-200 bg-white px-2 text-end text-[12px] font-extrabold outline-none focus:border-brand-500 dark:border-white/10 dark:bg-white/5"
                 />
@@ -721,13 +723,20 @@ function LineEditor({ line, product, canDiscount, money, num, qtyNum, t, onSave,
   qtyNum: (v: number) => string; t: (k: string, v?: Record<string, string | number>) => string;
   onSave: (patch: Partial<CartLine>) => void; onDelete: () => void;
 }) {
+  const [mode, setMode] = useState<"qty" | "amount">(line.amount ? "amount" : "qty");
   const [qty, setQty] = useState(String(line.displayQty));
+  const [amount, setAmount] = useState(line.amount ? String(line.amount) : "");
   const [unit, setUnit] = useState(line.unit);
   const [price, setPrice] = useState(String(line.price));
   const [disc, setDisc] = useState(String(line.discount || ""));
   const factor = factorFor(product, unit);
-  const baseQty = Number(qty || 0) * factor;
+  const p = Number(price || 0);
+  const a = Number(amount || 0);
+  // by amount: the quantity follows from the price (10 MAD at 45/kg = 0.222 kg)
+  const q = mode === "amount" ? qtyForAmount(a, p) : Number(qty || 0);
+  const baseQty = round3(q * factor);
   const negative = product.stock - baseQty < 0;
+  const preview = lineTotal({ displayQty: q, price: p, amount: mode === "amount" ? a : null, discount: mode === "amount" ? 0 : Number(disc || 0) });
   return (
     <div className="space-y-3">
       <div className="flex items-center gap-3 rounded-2xl bg-ink-50 p-3 dark:bg-white/5">
@@ -738,10 +747,18 @@ function LineEditor({ line, product, canDiscount, money, num, qtyNum, t, onSave,
         </div>
       </div>
 
+      <Segmented value={mode} onChange={(v) => setMode(v)} options={[{ value: "qty", label: t("sell.byQty"), icon: "scale" }, { value: "amount", label: t("sell.byAmount"), icon: "cash" }]} />
+
       <div className="grid grid-cols-2 gap-2">
-        <Field label={t("pos.qty")}>
-          <Input value={qty} inputMode="decimal" onChange={(e) => setQty(e.target.value.replace(/[^\d.]/g, ""))} className="tnum font-extrabold" />
-        </Field>
+        {mode === "amount" ? (
+          <Field label={t("sell.amount")} hint={`= ${num(q, 3)} ${unitSymbol(unit)}`}>
+            <Input value={amount} inputMode="decimal" autoFocus onChange={(e) => setAmount(decimalInput(e.target.value))} className="tnum font-extrabold" placeholder="10" />
+          </Field>
+        ) : (
+          <Field label={t("pos.qty")}>
+            <Input value={qty} inputMode="decimal" onChange={(e) => setQty(decimalInput(e.target.value))} className="tnum font-extrabold" />
+          </Field>
+        )}
         <Field label={t("pos.unit")}>
           <Select value={unit} onChange={(e) => { const u = e.target.value; setUnit(u); setPrice(String(priceFor(product, u))); }}>
             {unitOptions(product).map((u) => (
@@ -750,23 +767,23 @@ function LineEditor({ line, product, canDiscount, money, num, qtyNum, t, onSave,
           </Select>
         </Field>
         <Field label={`${t("pos.price")} / ${unitSymbol(unit)}`}>
-          <Input value={price} inputMode="decimal" onChange={(e) => setPrice(e.target.value.replace(/[^\d.]/g, ""))} className="tnum font-extrabold" />
+          <Input value={price} inputMode="decimal" onChange={(e) => setPrice(decimalInput(e.target.value))} className="tnum font-extrabold" />
         </Field>
-        {canDiscount ? (
+        {canDiscount && mode === "qty" ? (
           <Field label={t("pos.discount")}>
-            <Input value={disc} inputMode="decimal" placeholder="0" onChange={(e) => setDisc(e.target.value.replace(/[^\d.]/g, ""))} className="tnum font-extrabold" />
+            <Input value={disc} inputMode="decimal" placeholder="0" onChange={(e) => setDisc(decimalInput(e.target.value))} className="tnum font-extrabold" />
           </Field>
         ) : null}
       </div>
 
       <div className="flex flex-wrap gap-1.5">
-        {[0.25, 0.5, 1, 2, 5, 10].map((q) => (
-          <button key={q} onClick={() => setQty(String(q))} className="tnum rounded-lg border border-ink-200 px-2.5 py-1 text-[11px] font-extrabold text-ink-600 transition hover:border-brand-400 dark:border-white/10 dark:text-ink-200">{qtyNum(q)}</button>
+        {(mode === "amount" ? [5, 10, 20, 50, 100] : [0.25, 0.5, 1, 2, 5, 10]).map((v) => (
+          <button key={v} onClick={() => (mode === "amount" ? setAmount(String(v)) : setQty(String(v)))} className="tnum rounded-lg border border-ink-200 px-2.5 py-1 text-[11px] font-extrabold text-ink-600 transition hover:border-brand-400 dark:border-white/10 dark:text-ink-200">{mode === "amount" ? money(v) : qtyNum(v)}</button>
         ))}
       </div>
 
       <div className="rounded-2xl border border-ink-100 p-3 text-[12px] dark:border-white/10">
-        <Row label={`${t("common.total")} (${num(baseQty, 3)} ${unitSymbol(product.baseUnit)})`} value={money(Number(qty || 0) * Number(price || 0) - Number(disc || 0))} />
+        <Row label={`${t("common.total")} (${num(baseQty, 3)} ${unitSymbol(product.baseUnit)})`} value={money(preview)} />
         {negative ? (
           <p className="mt-2 flex items-center gap-1.5 rounded-xl bg-amber-50 px-2.5 py-1.5 text-[11px] font-extrabold text-amber-700 dark:bg-amber-500/10 dark:text-amber-300">
             <Icon name="alert" size={13} /> {t("pos.negativeWarn")}
@@ -776,7 +793,9 @@ function LineEditor({ line, product, canDiscount, money, num, qtyNum, t, onSave,
 
       <div className="flex gap-2">
         <Button variant="danger" icon="trash" onClick={onDelete}>{t("common.delete")}</Button>
-        <Button className="flex-1" icon="check" onClick={() => onSave({ displayQty: Number(qty || 0), unit, factor, price: Number(price || 0), discount: Number(disc || 0) })}>
+        <Button className="flex-1" icon="check" disabled={!(q > 0)} onClick={() => onSave(mode === "amount"
+          ? { displayQty: q, unit, factor, price: p, discount: 0, amount: round2(a), noMerge: true }
+          : { displayQty: q, unit, factor, price: p, discount: Number(disc || 0), amount: null })}>
           {t("common.save")}
         </Button>
       </div>
@@ -814,20 +833,25 @@ function CashModal({ total, received, setReceived, money, t, onClose, onConfirm 
   );
 }
 
-function CreditModal({ total, customers, selectedId, money, t, num, onSelect, onClose, onConfirm }: {
+function CreditModal({ total, customers, selectedId, money, t, num, canDebt, onSelect, onClose, onConfirm }: {
   total: number; customers: { id: string; name: string; phone: string | null; balance: number; creditLimit: number; code?: string | null }[];
-  selectedId: string | null; money: (v: number) => string; t: (k: string) => string; num: (v: number, d?: number) => string;
+  selectedId: string | null; money: (v: number) => string; t: (k: string, v?: Record<string, string | number>) => string; num: (v: number, d?: number) => string;
+  canDebt: boolean;
   onSelect: (id: string) => void; onClose: () => void; onConfirm: (id: string, partCash: number) => void;
 }) {
   const [part, setPart] = useState("0");
   const cust = customers.find((c) => c.id === selectedId) ?? null;
-  const after = (cust?.balance ?? 0) + (total - Number(part || 0));
+  const paidNow = Number(part || 0);
+  // more than the invoice: the extra pays down the old debt (only for staff allowed to take debt payments)
+  const excess = round2(Math.max(0, paidNow - total));
+  const allowedPaid = canDebt ? paidNow : Math.min(paidNow, total);
+  const after = round2((cust?.balance ?? 0) + total - allowedPaid);
   const over = cust ? cust.creditLimit > 0 && after > cust.creditLimit : false;
   return (
     <Modal open onClose={onClose} title={t("pos.payCredit")} sub={t("pos.customerRequired")} size="md" icon="book"
       footer={
-        <Button size="lg" block variant="gold" icon="check" disabled={!cust} onClick={() => cust && onConfirm(cust.id, Number(part || 0))}>
-          {t("pos.confirm")} · {cust ? `${t("led.remaining")} ${money(total - Number(part || 0))}` : t("pos.customer")}
+        <Button size="lg" block variant="gold" icon="check" disabled={!cust} onClick={() => cust && onConfirm(cust.id, allowedPaid)}>
+          {t("pos.confirm")} · {cust ? `${t("led.remaining")} ${money(Math.max(0, total - paidNow))}` : t("pos.customer")}
         </Button>
       }>
       <div className="space-y-3">
@@ -848,10 +872,15 @@ function CreditModal({ total, customers, selectedId, money, t, num, onSelect, on
             ) : null}
             <Field label={`${t("pos.paid")} (${t("common.optional")})`}>
               <div className="flex items-center gap-2">
-                <Input value={part} inputMode="decimal" onChange={(e) => setPart(e.target.value.replace(/[^\d.]/g, ""))} className="tnum font-extrabold" />
-                <span className="tnum shrink-0 text-xs font-extrabold text-ink-500">{t("pos.due")}: {money(Math.max(0, total - Number(part || 0)))}</span>
+                <Input value={part} inputMode="decimal" onChange={(e) => setPart(decimalInput(e.target.value))} className="tnum font-extrabold" />
+                <span className="tnum shrink-0 text-xs font-extrabold text-ink-500">{t("pos.due")}: {money(Math.max(0, total - paidNow))}</span>
               </div>
             </Field>
+            {excess > 0 ? (
+              <p className={cx("rounded-xl px-2.5 py-2 text-[11px] font-extrabold", canDebt ? "bg-emerald-50 text-emerald-800 dark:bg-emerald-500/10 dark:text-emerald-200" : "bg-amber-50 text-amber-800 dark:bg-amber-500/10 dark:text-amber-200")}>
+                {canDebt ? t("pay.excessToDebt", { x: money(excess), after: money(after) }) : t("pay.excessChange", { x: money(excess) })}
+              </p>
+            ) : null}
             <p className="text-[11px] font-bold text-ink-400">{t("led.totalBought")}: {num(cust.balance, 2)}</p>
           </div>
         ) : null}
@@ -898,7 +927,7 @@ function SplitModal({ total, split, setSplit, customers, selectedId, money, t, o
             <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-ink-100 text-ink-600 dark:bg-white/10 dark:text-ink-200"><Icon name={icon} size={16} /></span>
             <span className="w-20 shrink-0 text-[12px] font-extrabold text-ink-600 dark:text-ink-200">{t(label)}</span>
             <Input value={split[key]} inputMode="decimal" placeholder="0"
-              onChange={(e) => setSplit({ ...split, [key]: e.target.value.replace(/[^\d.]/g, "") })} className="tnum font-extrabold" />
+              onChange={(e) => setSplit({ ...split, [key]: decimalInput(e.target.value) })} className="tnum font-extrabold" />
             <button onClick={() => setSplit({ ...split, [key]: String(Math.max(0, Number((total - (sum - Number(split[key] || 0))).toFixed(2)))) })}
               className="shrink-0 rounded-lg border border-ink-200 px-2 py-1.5 text-[10px] font-extrabold text-ink-500 dark:border-white/10">MAX</button>
           </div>
@@ -998,20 +1027,25 @@ function Scanner({ open, onClose, onCode, t }: { open: boolean; onClose: () => v
   );
 }
 
-function ReceiptModal({ done, onClose, width }: { done: { sale: Sale; lines: CartLine[] }; onClose: () => void; width: string }) {
+function ReceiptModal({ done, onClose, width }: { done: { sale: Sale; items: SaleItem[]; change: number; toDebt: number }; onClose: () => void; width: string }) {
   const { t, money, date, num } = useI18n();
   const { snap } = useStore();
   const sale = done.sale;
   const shop = snap?.shop;
   const ref = useRef<HTMLDivElement>(null);
+  /** a unit price below one dirham keeps its decimals (0.045 / g) */
+  const unitPrice = (v: number) => (Math.abs(v * 100 - Math.round(v * 100)) > 1e-9 ? `${num(v, 4)}` : money(v));
 
   const share = async () => {
     const text = [
       `${shop?.name ?? "Tahiro POS"}`,
-      `${t("common.ref")}: ${sale.ref} — ${date(new Date().toISOString(), "datetime")}`,
-      ...done.lines.map((l) => `${l.name} × ${num(l.displayQty, 2)} ${unitSymbol(l.unit)} = ${money(lineTotal(l))}`),
+      `${t("common.ref")}: ${sale.ref} — ${date(sale.createdAt, "datetime")}`,
+      ...done.items.map((l) => `${l.name} × ${num(l.displayQty, 3)} ${unitSymbol(l.unit)} = ${money(l.total)}`),
+      ...(sale.discount > 0 ? [`${t("pos.discount")}: −${money(sale.discount)}`] : []),
       `${t("pos.total")}: ${money(sale.total)}`,
       `${t("pos.paid")}: ${money(sale.paidCash + sale.paidCard)} · ${t("pos.due")}: ${money(sale.paidCredit)}`,
+      ...(done.change > 0 ? [`${t("pos.change")}: ${money(done.change)}`] : []),
+      ...(done.toDebt > 0 ? [`${t("pay.toDebtLine")}: ${money(done.toDebt)}`] : []),
       shop?.receiptFooter ?? t("pos.thanks"),
     ].join("\n");
     const res = await nativeShare(text, `${sale.ref} · Tahiro POS`);
@@ -1020,7 +1054,7 @@ function ReceiptModal({ done, onClose, width }: { done: { sale: Sale; lines: Car
   const notifyCopy = () => alert("✔ copied");
 
   return (
-    <Modal open onClose={onClose} title={`${t("pos.done")} · ${sale.ref}`} sub={money(sale.total)} size="sm" icon="receipt"
+    <Modal open onClose={onClose} title={`${t("pos.done")} · ${sale.ref}`} sub={done.change > 0 ? `${money(sale.total)} · ${t("pos.change")} ${money(done.change)}` : money(sale.total)} size="sm" icon="receipt"
       footer={
         <div className="flex w-full gap-2">
           <Button variant="outline" icon="share" onClick={share}>{t("pos.share")}</Button>
@@ -1034,23 +1068,34 @@ function ReceiptModal({ done, onClose, width }: { done: { sale: Sale; lines: Car
           {shop?.phone ? <p className="text-center">{shop.phone}</p> : null}
           <p className="my-1.5 text-center">--------------------------------</p>
           <p>{t("common.ref")}: {sale.ref}</p>
-          <p>{date(new Date().toISOString(), "datetime")}</p>
+          <p>{date(sale.createdAt, "datetime")}</p>
           <p>{t("pos.customer")}: {sale.customerName ?? t("pos.walkIn")}</p>
+          {sale.staffName ? <p>{t("pos.seller")}: {sale.staffName}</p> : null}
           <p className="my-1.5">--------------------------------</p>
-          {done.lines.map((l) => (
+          {done.items.map((l) => (
             <div key={l.id} className="mb-1">
-              <p>{l.name}</p>
+              <p>{l.name}{l.variant ? ` · ${l.variant}` : ""}</p>
               <p className="flex justify-between">
-                <span>{num(l.displayQty, 2)} {unitSymbol(l.unit)} × {money(l.price)}</span>
-                <span>{money(lineTotal(l))}</span>
+                <span>{num(l.displayQty, 3)} {unitSymbol(l.unit)} × {unitPrice(l.price)}{l.discount > 0 ? ` −${money(l.discount)}` : ""}</span>
+                <span>{money(l.total)}</span>
               </p>
             </div>
           ))}
           <p className="my-1.5">--------------------------------</p>
+          {sale.discount > 0 ? (
+            <>
+              <p className="flex justify-between"><span>{t("pos.subtotal")}</span><span>{money(sale.subtotal)}</span></p>
+              <p className="flex justify-between"><span>{t("pos.discount")}</span><span>−{money(sale.discount)}</span></p>
+            </>
+          ) : null}
           <p className="flex justify-between font-extrabold"><span>{t("pos.total")}</span><span>{money(sale.total)}</span></p>
+          {sale.tax > 0 ? <p className="flex justify-between"><span>{t("pos.tax")} ({t("set.taxIncluded")})</span><span>{money(sale.tax)}</span></p> : null}
+          {sale.tendered && sale.tendered > sale.paidCash ? <p className="flex justify-between"><span>{t("pos.received")}</span><span>{money(sale.tendered)}</span></p> : null}
           <p className="flex justify-between"><span>{t("pos.paid")} ({t("pos.cash")})</span><span>{money(sale.paidCash)}</span></p>
           {sale.paidCard > 0 ? <p className="flex justify-between"><span>{t("pos.paid")} ({t("pos.card")})</span><span>{money(sale.paidCard)}</span></p> : null}
           {sale.paidCredit > 0 ? <p className="flex justify-between"><span>{t("pos.due")} ({t("pos.credit")})</span><span>{money(sale.paidCredit)}</span></p> : null}
+          {done.change > 0 ? <p className="flex justify-between font-extrabold"><span>{t("pos.change")}</span><span>{money(done.change)}</span></p> : null}
+          {done.toDebt > 0 ? <p className="flex justify-between"><span>{t("pay.toDebtLine")}</span><span>{money(done.toDebt)}</span></p> : null}
           <p className="my-1.5 text-center">--------------------------------</p>
           <p className="text-center">{shop?.receiptFooter ?? t("pos.thanks")}</p>
           <p className="mt-1 text-center text-[9px]">Tahiro POS · {sale.device ?? ""} · {sale.id.slice(-8)}</p>
@@ -1058,7 +1103,6 @@ function ReceiptModal({ done, onClose, width }: { done: { sale: Sale; lines: Car
       </div>
       <div className="mt-3 flex items-center justify-center gap-2">
         <Button variant="ghost" size="sm" icon="plus" onClick={() => { onClose(); }}>{t("act.newSale")}</Button>
-        <Link href="/reports" onClick={onClose} className="text-[11px] font-extrabold text-brand-600 underline">{t("rep.title")}</Link>
       </div>
     </Modal>
   );
@@ -1148,14 +1192,14 @@ function FreeItemModal({ onClose, onAdd, margin, setMargin }: {
 
         <div className="grid gap-2 sm:grid-cols-3">
           <Field label={`${t("free.unitPrice")} / ${unitSymbol(unit)}`} required>
-            <Input value={price} inputMode="decimal" onChange={(e) => setPrice(e.target.value.replace(/[^\d.]/g, ""))} className="tnum text-center text-xl font-extrabold" autoFocus />
+            <Input value={price} inputMode="decimal" onChange={(e) => setPrice(decimalInput(e.target.value))} className="tnum text-center text-xl font-extrabold" autoFocus />
           </Field>
           <Field label={`${t("free.qty")} (${unitSymbol(unit)})`}>
-            <Input value={qty} inputMode="decimal" onChange={(e) => setQty(e.target.value.replace(/[^\d.]/g, ""))} className="tnum text-center text-xl font-extrabold" />
+            <Input value={qty} inputMode="decimal" onChange={(e) => setQty(decimalInput(e.target.value))} className="tnum text-center text-xl font-extrabold" />
           </Field>
           <Field label={margin === "manual" ? t("free.manualCost") : t("free.costNow")} hint={margin === "manual" ? t("common.optional") : `${t("free.margin")} ${num(margin, 1)}%`}>
             <Input value={margin === "manual" ? cost : money(costFromMargin(p, margin))} readOnly={margin !== "manual"} inputMode="decimal" placeholder="0"
-              onChange={(e) => setCost(e.target.value.replace(/[^\d.]/g, ""))} className="tnum text-center text-xl font-extrabold" />
+              onChange={(e) => setCost(decimalInput(e.target.value))} className="tnum text-center text-xl font-extrabold" />
           </Field>
         </div>
 

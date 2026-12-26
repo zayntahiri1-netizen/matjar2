@@ -3,7 +3,7 @@
  * desktop program all run this exact code, so they always agree.
  *
  * Nothing in this file talks to the network: it is pure logic, covered by
- * tests/sync-core.test.ts.
+ * tests/sync-engine.test.ts and tests/sync-core.test.ts.
  *
  *  • Journal  — every local change becomes ONE pending op per document
  *    (later edits of the same row merge into it). It is saved synchronously in
@@ -11,14 +11,17 @@
  *  • Counters — stock, purchased quantity and customer/supplier balances travel
  *    as relative increments. Two devices selling the same item at the same
  *    moment therefore both count; nothing is overwritten.
+ *  • Partial  — an op marked `merge` carries only some fields (a sale sends id +
+ *    stock): they are merged into the document, the rest of it is left alone.
  *  • Batches  — ops leave the journal in batches. A batch carries an id that
  *    the server accepts only once, so a retry after a crash can never apply
  *    the same increment twice.
  *  • Rebase   — when the server sends a newer copy of a row that still has
  *    unsent local changes, the screen shows: server row + those local changes.
  */
-import type { Entity, Snapshot, SyncOp } from "@/lib/types";
-import { OPEN_CATEGORY_ID } from "@/lib/metrics";
+import type { Entity, Lists, Shop, SyncOp } from "@/lib/types";
+import { isOpenCategory } from "@/lib/metrics";
+import { emptyLists, publicIdOf } from "@/lib/shops";
 
 export type Row = Record<string, unknown>;
 
@@ -38,7 +41,11 @@ export type PendingOp = SyncOp & {
   force?: boolean;
 };
 
-export type InflightBatch = { batchId: string; ops: PendingOp[]; at: string };
+export type InflightBatch = {
+  batchId: string; ops: PendingOp[]; at: string;
+  /** the server refused the batch as a whole: its ops are being sent one by one (receipts batchId-0, -1…) */
+  isolate?: boolean;
+};
 
 export type SyncJournal = { v: 2; seq: number; outbox: PendingOp[]; inflight: InflightBatch[] };
 
@@ -69,20 +76,29 @@ export function sameRow(a: Row | null | undefined, b: Row | null | undefined): b
   return stable(strip(a)) === stable(strip(b));
 }
 
-export function listKey(entity: Entity): keyof Snapshot | null {
-  return entity === "shops" ? null : (entity as keyof Snapshot);
+/** The fields of `part` already have these values in `row` (a partial op that changes nothing). */
+function sameFields(row: Row, part: Row): boolean {
+  return Object.keys(part).every((k) => k === "updatedAt" || stable(row[k]) === stable(part[k]));
 }
 
-export function findRow(snap: Snapshot | null, entity: Entity, id: string): Row | null {
+export const listKey = (entity: Entity): keyof Lists => entity as keyof Lists;
+
+export function findRow(snap: Lists | null, entity: Entity, id: string): Row | null {
   if (!snap) return null;
-  if (entity === "shops") return snap.shop && snap.shop.id === id ? (snap.shop as unknown as Row) : null;
-  const list = snap[entity as keyof Snapshot] as unknown as Row[] | undefined;
+  const list = snap[listKey(entity)] as unknown as Row[] | undefined;
   return list?.find((r) => r.id === id) ?? null;
 }
 
 /* ───────────────────────── journal ───────────────────────── */
 
 const isAbsolute = (o: PendingOp) => o.action === "delete" || !o.inc;
+
+/** Data of a newer op on top of an older one for the same row (a partial op keeps the older fields). */
+function combine(older: PendingOp | undefined, newer: SyncOp): { data: Row; merge: boolean } {
+  if (!older || older.action === "delete") return { data: newer.data, merge: Boolean(newer.merge) };
+  if (!newer.merge) return { data: newer.data, merge: false };
+  return { data: { ...older.data, ...newer.data }, merge: Boolean(older.merge) };
+}
 
 /**
  * Adds a mutation to the journal.
@@ -95,10 +111,11 @@ export function mergeOp(journal: SyncJournal, op: SyncOp, prevRow: Row | null | 
   const seq = journal.seq + 1;
 
   if (op.action === "delete") {
-    return { ...journal, seq, outbox: [...rest, { ...op, seq }] };
+    const { merge: _m, ...del } = op;
+    return { ...journal, seq, outbox: [...rest, { ...del, seq }] };
   }
   // a row that did not really change (e.g. every product re-queued after a void) costs nothing
-  if (!opts.force && !existing && prevRow && sameRow(prevRow, op.data)) return journal;
+  if (!opts.force && !existing && prevRow && (op.merge ? sameFields(prevRow, op.data) : sameRow(prevRow, op.data))) return journal;
 
   const fields = COUNTERS[op.entity];
   const force = Boolean(opts.force || existing?.force);
@@ -109,9 +126,14 @@ export function mergeOp(journal: SyncJournal, op: SyncOp, prevRow: Row | null | 
   let inc: Record<string, number> | undefined;
   if (relative && fields && prevRow) {
     inc = { ...(existing?.inc ?? {}) };
-    for (const f of fields) inc[f] = r6((inc[f] ?? 0) + (Number(op.data[f] ?? 0) - Number(prevRow[f] ?? 0)));
+    for (const f of fields) {
+      if (op.merge && !(f in op.data)) continue; // a partial op only moves the counters it carries
+      inc[f] = r6((inc[f] ?? 0) + (Number(op.data[f] ?? 0) - Number(prevRow[f] ?? 0)));
+    }
   }
-  const next: PendingOp = { ...op, seq, ...(inc ? { inc } : {}), ...(force ? { force: true } : {}) };
+  const { data, merge } = combine(existing, op);
+  const { merge: _m, ...base } = op;
+  const next: PendingOp = { ...base, data, seq, ...(merge ? { merge: true } : {}), ...(inc ? { inc } : {}), ...(force ? { force: true } : {}) };
   return { ...journal, seq, outbox: [...rest, next] };
 }
 
@@ -139,13 +161,18 @@ export function returnBatch(journal: SyncJournal, batchId: string): SyncJournal 
     const i = out.findIndex((x) => keyOf(x) === keyOf(newer));
     if (i < 0) { out.push(newer); continue; }
     const older = out[i];
+    const { data, merge } = combine(older, newer);
+    const withData = (o: PendingOp): PendingOp => {
+      const { merge: _m, ...rest } = o;
+      return { ...rest, data, ...(merge ? { merge: true } : {}) };
+    };
     if (older.inc && newer.inc && !isAbsolute(older) && !isAbsolute(newer)) {
       // both relative: every local change still has to be counted once
       const inc: Record<string, number> = { ...older.inc };
       for (const [f, d] of Object.entries(newer.inc)) inc[f] = r6((inc[f] ?? 0) + d);
-      out[i] = { ...newer, inc };
+      out[i] = { ...withData(newer), inc };
     } else {
-      out[i] = newer; // the newest absolute row (or delete) is the truth
+      out[i] = newer.action === "delete" ? newer : withData(newer); // the newest absolute row (or delete) is the truth
     }
   }
   return { ...journal, outbox: out, inflight: journal.inflight.filter((x) => x.batchId !== batchId) };
@@ -166,7 +193,7 @@ export function localView(serverRow: Row | null, pending: PendingOp[]): Row | nu
   let row: Row | null = serverRow ? { ...serverRow } : null;
   for (const op of pending) {
     if (op.action === "delete") { row = null; continue; }
-    if (!op.inc || !row) { row = { ...op.data }; continue; }
+    if (!op.inc || !row) { row = op.merge && row ? { ...row, ...op.data } : { ...op.data }; continue; }
     const base: Row = row;
     const next: Row = { ...base, ...op.data };
     for (const [f, d] of Object.entries(op.inc)) next[f] = r6(Number(base[f] ?? 0) + d);
@@ -176,20 +203,16 @@ export function localView(serverRow: Row | null, pending: PendingOp[]): Row | nu
 }
 
 /** Applies a pending op to a snapshot the way the original mutation did (boot replay). */
-export function replayOp(snap: Snapshot, op: PendingOp): Snapshot {
+export function replayOp(snap: Lists, op: PendingOp): Lists {
   const id = String(op.data?.id ?? op.id);
-  if (op.entity === "shops") {
-    if (op.action === "delete") return snap;
-    return { ...snap, shop: { ...snap.shop, ...(op.data as Partial<Snapshot["shop"]>) } as Snapshot["shop"] };
-  }
-  const k = listKey(op.entity)!;
+  const k = listKey(op.entity);
   const list = (snap[k] ?? []) as unknown as Row[];
-  if (op.action === "delete") return { ...snap, [k]: list.filter((r) => r.id !== id) } as Snapshot;
+  if (op.action === "delete") return { ...snap, [k]: list.filter((r) => r.id !== id) } as Lists;
   const idx = list.findIndex((r) => r.id === id);
   const copy = [...list];
   if (idx >= 0) copy[idx] = { ...copy[idx], ...op.data };
   else copy.unshift({ ...op.data });
-  return { ...snap, [k]: copy } as Snapshot;
+  return { ...snap, [k]: copy } as Lists;
 }
 
 /* ───────────────────────── remote → snapshot ───────────────────────── */
@@ -203,34 +226,24 @@ export function newestFirst<T>(rows: T[]): T[] {
   return [...rows].sort((a, b) => (orderKey(b as Row) > orderKey(a as Row) ? 1 : orderKey(b as Row) < orderKey(a as Row) ? -1 : 0));
 }
 
-export function normalizeOrder(snap: Snapshot): Snapshot {
+export function normalizeOrder(snap: Lists): Lists {
   const out = { ...snap } as unknown as Record<string, unknown>;
   for (const [k, v] of Object.entries(snap)) if (Array.isArray(v)) out[k] = newestFirst(v as unknown[]);
-  return out as unknown as Snapshot;
+  return out as unknown as Lists;
 }
 
 /**
  * Merges server documents into the local snapshot.
  * @param pendingFor ops still waiting for this document (already filtered of acknowledged ones)
  */
-export function applyRemote(snap: Snapshot | null, docs: RemoteDoc[], pendingFor: (key: string) => PendingOp[]): Snapshot | null {
+export function applyRemote(snap: Lists | null, docs: RemoteDoc[], pendingFor: (key: string) => PendingOp[]): Lists | null {
   if (!docs.length) return snap;
-  let next: Snapshot | null = snap ? { ...snap } : null;
+  let next: Lists = snap ? { ...snap } : emptyLists();
   const byEntity = new Map<Entity, RemoteDoc[]>();
   for (const d of docs) byEntity.set(d.entity, [...(byEntity.get(d.entity) ?? []), d]);
 
   for (const [entity, list] of byEntity) {
-    if (entity === "shops") {
-      for (const d of list) {
-        const row = localView(d.row, pendingFor(`shops:${d.id}`));
-        if (!row) continue;
-        if (next) next = { ...next, shop: row as unknown as Snapshot["shop"] };
-        else next = emptySnapshotWith(row as unknown as Snapshot["shop"]);
-      }
-      continue;
-    }
-    if (!next) next = emptySnapshotWith(null);
-    const k = listKey(entity)!;
+    const k = listKey(entity);
     const current = (next[k] ?? []) as unknown as Row[];
     const position = new Map(current.map((r, i) => [String(r.id), i]));
     const replaced = new Map<number, Row | null>();
@@ -243,17 +256,9 @@ export function applyRemote(snap: Snapshot | null, docs: RemoteDoc[], pendingFor
     }
     const kept = current.map((r, i) => (replaced.has(i) ? replaced.get(i)! : r)).filter((r): r is Row => r !== null);
     const fresh = [...added.values()].filter((r): r is Row => r !== null);
-    next = { ...next, [k]: fresh.length ? newestFirst([...fresh, ...kept]) : kept } as Snapshot;
+    next = { ...next, [k]: fresh.length ? newestFirst([...fresh, ...kept]) : kept } as Lists;
   }
   return next;
-}
-
-function emptySnapshotWith(shop: Snapshot["shop"] | null): Snapshot {
-  return {
-    shop: (shop ?? ({ id: "", name: "", updatedAt: "" } as unknown)) as Snapshot["shop"],
-    staff: [], categories: [], products: [], customers: [], suppliers: [], sales: [], saleItems: [],
-    purchases: [], purchaseItems: [], payments: [], expenses: [], shifts: [], audit: [],
-  };
 }
 
 /* ───────────────────────── public storefront projection ───────────────────────── */
@@ -267,8 +272,8 @@ export type PublicShop = { name: string; phone: string | null; address: string |
 export type Storefront = { shop?: PublicShop; categories: Record<string, PublicCategory>; items: Record<string, PublicItem> };
 
 /** Only what a customer may see: no cost price, supplier, margins or exact stock. */
-export function publicItem(p: Snapshot["products"][number]): PublicItem | null {
-  if (!p || !p.active || p.categoryId === OPEN_CATEGORY_ID || !(p.sellPrice > 0)) return null;
+export function publicItem(p: Lists["products"][number]): PublicItem | null {
+  if (!p || !p.active || isOpenCategory(p.categoryId) || !(p.sellPrice > 0)) return null;
   return {
     name: p.name,
     price: p.sellPrice,
@@ -281,12 +286,12 @@ export function publicItem(p: Snapshot["products"][number]): PublicItem | null {
   };
 }
 
-export function publicCategory(c: Snapshot["categories"][number]): PublicCategory | null {
-  if (!c || c.id === OPEN_CATEGORY_ID) return null;
+export function publicCategory(c: Lists["categories"][number]): PublicCategory | null {
+  if (!c || isOpenCategory(c.id)) return null;
   return { name: c.name, emoji: c.emoji || "📦", color: c.color || "#0ea5a4" };
 }
 
-export function publicShop(s: Snapshot["shop"]): PublicShop | null {
+export function publicShop(s: Shop | null | undefined): PublicShop | null {
   if (!s?.id) return null;
   return { name: s.name, phone: s.phone ?? null, address: s.address ?? null, currency: s.currency || "MAD", type: s.type || "grocery" };
 }
@@ -297,21 +302,36 @@ export type StorefrontPatch = {
   categories: Record<string, PublicCategory | null>;
 };
 
-/** What has to change on the public storefront so it matches the shop (null = remove). */
-export function storefrontDiff(snap: Snapshot, actual: Storefront): StorefrontPatch | null {
+/** Storefront documents to keep up to date: one per open shop (publicId → shop). */
+export function storefrontShops(snap: Lists): { publicId: string; shop: Shop }[] {
+  const seen = new Set<string>();
+  const out: { publicId: string; shop: Shop }[] = [];
+  for (const shop of snap.shops) {
+    if (shop.active === false) continue;
+    const publicId = publicIdOf(shop);
+    if (seen.has(publicId)) continue;
+    seen.add(publicId);
+    out.push({ publicId, shop });
+  }
+  return out;
+}
+
+/** What has to change on one shop's public storefront so it matches the shop (null = remove). */
+export function storefrontDiff(snap: Lists, shop: Shop, actual: Storefront, home: string | null = null): StorefrontPatch | null {
   const patch: StorefrontPatch = { items: {}, categories: {} };
   let n = 0;
+  const mine = (r: { shopId?: string | null }) => (r.shopId || home || shop.id) === shop.id;
   const want: Record<string, PublicItem> = {};
-  for (const p of snap.products) { const v = publicItem(p); if (v) want[p.id] = v; }
+  for (const p of snap.products) { if (!mine(p)) continue; const v = publicItem(p); if (v) want[p.id] = v; }
   for (const [id, v] of Object.entries(want)) if (stable(actual.items[id]) !== stable(v)) { patch.items[id] = v; n++; }
   for (const id of Object.keys(actual.items)) if (!want[id]) { patch.items[id] = null; n++; }
 
   const wantCat: Record<string, PublicCategory> = {};
-  for (const c of snap.categories) { const v = publicCategory(c); if (v) wantCat[c.id] = v; }
+  for (const c of snap.categories) { if (!mine(c)) continue; const v = publicCategory(c); if (v) wantCat[c.id] = v; }
   for (const [id, v] of Object.entries(wantCat)) if (stable(actual.categories[id]) !== stable(v)) { patch.categories[id] = v; n++; }
   for (const id of Object.keys(actual.categories)) if (!wantCat[id]) { patch.categories[id] = null; n++; }
 
-  const shop = publicShop(snap.shop);
-  if (shop && stable(actual.shop) !== stable(shop)) { patch.shop = shop; n++; }
+  const pub = publicShop(shop);
+  if (pub && stable(actual.shop) !== stable(pub)) { patch.shop = pub; n++; }
   return n ? patch : null;
 }

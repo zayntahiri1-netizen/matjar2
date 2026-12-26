@@ -10,6 +10,7 @@ import { recall as recallByCode } from "@/lib/recall";
 import { unitSymbol } from "@/lib/units";
 import { Icon, cx, type IconName } from "./ui";
 import { InvoiceSheet } from "./InvoiceSheet";
+import { printNow } from "@/lib/print";
 
 type Item = {
   id: string;
@@ -143,7 +144,7 @@ export function CommandPalette({ open, onClose, trigger }: { open: boolean; onCl
       [t("set.syncNow"), "cloud", () => { void syncNow(); close(); notify(t("set.syncNow")); }],
       [t("staff.shifts"), "clock", go("/staff")],
       [t("lbl.title"), "tag", go("/inventory")],
-      [t("rep.print"), "printer", () => { close(); setTimeout(() => window.print(), 200); }],
+      [t("rep.print"), "printer", () => { close(); setTimeout(() => printNow(), 200); }],
     ];
     for (const [label, icon, run] of actions) {
       if (!qq || label.toLowerCase().includes(qq)) list.push({ id: `a-${label}`, group: t("cmd.actions"), label, icon, run });

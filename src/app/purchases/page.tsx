@@ -1,19 +1,21 @@
 "use client";
 
+import { decimalInput, round2, sum2 } from "@/lib/money";
 import React, { useCallback, useMemo, useRef, useState } from "react";
 import { useI18n } from "@/lib/i18n";
 import { useStore } from "@/lib/store";
 import { PageBody, PageHead, SectionCard } from "@/components/Page";
 import { Badge, Button, Card, EmptyState, Field, Icon, IconButton, Input, Keypad, Modal, Progress, SearchInput, Select, TD, TH, TableWrap, cx } from "@/components/ui";
 import { PartyEditor, PaymentModal, StatementSheet, newPartyId } from "@/components/LedgerModals";
-import { MARGIN_PRESETS, cartTotals, factorFor, isAdHoc, lineFrom, sellFromMargin, unitOptions } from "@/lib/cart";
+import { MARGIN_PRESETS, cartTotals, costFor, factorFor, isAdHoc, lineFrom, lineTotal, sellFromMargin, unitOptions } from "@/lib/cart";
+import { InvoiceScan, type ScanApplied } from "@/components/InvoiceScan";
 import { rangeFor, kpis, ratios } from "@/lib/metrics";
 import { FAMILIES, UNITS, unitSymbol } from "@/lib/units";
 import type { CartLine, Product, Supplier } from "@/lib/types";
 
 export default function PurchasesPage() {
   const { t, money, num, pct, date } = useI18n();
-  const { snap, upsert, remove, recordPurchase, recordPayment, notify } = useStore();
+  const { snap, upsert, remove, recordPurchase, recordPayment, notify, isOwner } = useStore();
   const [open, setOpen] = useState(false);
   const [payFor, setPayFor] = useState<Supplier | null>(null);
   const [stmtFor, setStmtFor] = useState<Supplier | null>(null);
@@ -130,8 +132,10 @@ export default function PurchasesPage() {
                     <Button size="xs" variant="outline" icon="wallet" className="flex-1" onClick={() => setPayFor(s)}>{t("led.pay")}</Button>
                     <Button size="xs" variant="outline" icon="receipt" onClick={() => setStmtFor(s)}>{t("led.statement")}</Button>
                     <IconButton icon="edit" label={t("common.edit")} variant="outline" size={28} onClick={() => setEditSup(s)} />
-                    <IconButton icon="trash" label={t("common.delete")} variant="outline" size={28} className="hover:border-rose-400 hover:text-rose-600"
-                      onClick={() => { if (confirm(`${t("common.confirmDelete")}\n${s.name}`)) { remove("suppliers", s.id, `حذف مورد: ${s.name}`); notify(t("common.delete"), "warn"); } }} />
+                    {isOwner ? (
+                      <IconButton icon="trash" label={t("common.delete")} variant="outline" size={28} className="hover:border-rose-400 hover:text-rose-600"
+                        onClick={() => { if (confirm(`${t("common.confirmDelete")}\n${s.name}`)) { remove("suppliers", s.id, `حذف مورد: ${s.name}`); notify(t("common.delete"), "warn"); } }} />
+                    ) : null}
                   </div>
                 </div>
               ))}
@@ -187,6 +191,39 @@ function Stat({ icon, label, value, hint, tone }: { icon: "truck" | "cash" | "bo
   );
 }
 
+/**
+ * What happens to the supplier's account: the part not paid becomes debt; what is paid ABOVE
+ * the invoice is a payment on his old debt (before this, the extra was ignored).
+ */
+function PurchasePayBox({ total, supplier, cash, bank }: { total: number; supplier: Supplier | null; cash: string; bank: string }) {
+  const { t, money } = useI18n();
+  const paid = round2(Number(cash || 0) + Number(bank || 0));
+  const credit = round2(Math.max(0, total - paid));
+  const excess = round2(Math.max(0, paid - total));
+  const before = supplier?.balance ?? 0;
+  const after = round2(before + credit - excess);
+  const needSupplier = !supplier && (credit > 0 || excess > 0);
+  const tone = needSupplier ? "bg-amber-50 text-amber-900 dark:bg-amber-500/10 dark:text-amber-200"
+    : credit > 0 ? "bg-rose-50 text-rose-800 dark:bg-rose-500/10 dark:text-rose-200"
+      : "bg-emerald-50 text-emerald-800 dark:bg-emerald-500/10 dark:text-emerald-200";
+  return (
+    <div className={cx("space-y-1 rounded-2xl p-3 text-[12px] font-extrabold", tone)}>
+      {needSupplier ? <p>{t(excess > 0 ? "pur.needSupplierExcess" : "pur.needSupplierCredit")}</p>
+        : credit > 0 ? <p>{t("led.remaining")} {t("led.debt")}: {money(credit)} → {supplier?.name ?? ""}</p>
+          : excess > 0 ? <p>{t("pur.excessToDebt", { x: money(excess) })}</p>
+            : <p>{t("pos.paid")} {money(paid)} · {t("led.noDebt")}</p>}
+      {supplier && (credit > 0 || excess > 0) ? (
+        <p className="tnum text-[11px] font-bold opacity-80">{t("pur.balanceMove", { from: money(before), to: money(after) })}{after < 0 ? ` · ${t("led.advance")}` : ""}</p>
+      ) : null}
+    </div>
+  );
+}
+
+const purchaseBlocked = (total: number, supplier: Supplier | null, cash: string, bank: string) => {
+  const paid = round2(Number(cash || 0) + Number(bank || 0));
+  return !supplier && paid !== round2(total);
+};
+
 function PurchaseBuilder({ onClose }: { onClose: () => void }) {
   const { t, money, num, lang } = useI18n();
   const { snap, recordPurchase, openProduct, notify } = useStore();
@@ -198,18 +235,9 @@ function PurchaseBuilder({ onClose }: { onClose: () => void }) {
   const [paidCash, setPaidCash] = useState("");
   const [paidBank, setPaidBank] = useState("");
   const [note, setNote] = useState("");
-
-  if (!snap) return null;
-  const supplier = snap.suppliers.find((s) => s.id === supplierId) ?? null;
-  const totals = cartTotals(lines, Number(discount || 0), false, false, 0);
-  const paid = Number(paidCash || 0) + Number(paidBank || 0);
-  const credit = Math.max(0, totals.total - paid);
-
-  const results = snap.products.filter((p) => {
-    const qq = q.trim().toLowerCase();
-    return !qq || p.name.toLowerCase().includes(qq) || (p.barcode ?? "").includes(qq);
-  }).slice(0, 8);
-
+  const [supplierRef, setSupplierRef] = useState("");
+  const [invoiceDate, setInvoiceDate] = useState("");
+  const [scanOpen, setScanOpen] = useState(false);
   const freeRef = useRef<HTMLInputElement>(null);
   const [freeAmount, setFreeAmount] = useState("");
   const [freeMargin, setFreeMargin] = useState<number>(snap?.shop.defaultMargin ?? 15);
@@ -239,22 +267,56 @@ function PurchaseBuilder({ onClose }: { onClose: () => void }) {
     requestAnimationFrame(() => freeRef.current?.focus());
   }, [freeAmount, addFreeLine, notify, t]);
 
+  if (!snap) return null;
+  const supplier = snap.suppliers.find((s) => s.id === supplierId) ?? null;
+  const totals = cartTotals(lines, Number(discount || 0), false, false, 0);
+  const blocked = purchaseBlocked(totals.total, supplier, paidCash, paidBank);
+
+  const results = snap.products.filter((p) => {
+    const qq = q.trim().toLowerCase();
+    return !qq || p.name.toLowerCase().includes(qq) || (p.barcode ?? "").includes(qq) || (p.code ?? "").toLowerCase().includes(qq);
+  }).slice(0, 8);
+
   const freeLines = lines.filter((l) => l.free);
 
   const addProduct = (p: Product) => {
     const unit = p.conversions[0]?.unit ?? p.baseUnit;
-    const line = lineFrom(p, { unit, qty: 1, price: Math.round(p.costPrice * factorFor(p, unit) * 100) / 100 });
-    setLines((l) => [...l, line]);
+    setLines((l) => [...l, lineFrom(p, { unit, qty: 1, price: costFor(p, unit) })]);
     setQ("");
+  };
+
+  /** Lines read from the supplier's invoice photo (after the review screen). */
+  const applyScan = (r: ScanApplied) => {
+    if (r.supplierId) setSupplierId(r.supplierId);
+    if (r.supplierRef) setSupplierRef(r.supplierRef);
+    if (r.invoiceDate) setInvoiceDate(r.invoiceDate);
+    if (r.discount > 0) setDiscount(String(r.discount));
+    const made: CartLine[] = [];
+    for (const l of r.lines) {
+      if (l.productId) {
+        const p = snap.products.find((x) => x.id === l.productId);
+        if (!p) continue;
+        made.push(lineFrom(p, { unit: l.unit && unitOptions(p).includes(l.unit) ? l.unit : p.baseUnit, qty: l.qty, price: l.unitPrice }));
+      } else {
+        const p = openProduct({ name: l.name, unit: "piece", costPrice: l.unitPrice, sellPrice: sellFromMargin(l.unitPrice, freeMargin), kind: "purchase" });
+        if (p) made.push({ ...lineFrom(p, { unit: "piece", qty: l.qty, price: l.unitPrice }), noMerge: true, free: true });
+      }
+    }
+    setLines((ls) => [...ls, ...made]);
+    notify(t("scan.filled", { n: made.length }));
   };
 
   const save = () => {
     if (!lines.length) { notify(t("pur.items"), "warn"); return; }
+    if (blocked) { notify(t("pur.needSupplierCredit"), "warn"); return; }
     const res = recordPurchase({
       lines, discount: Number(discount || 0), supplierId: supplier?.id ?? null, supplierName: supplier?.name ?? null,
-      note, paidCash: Number(paidCash || 0), paidBank: Number(paidBank || 0), paidCredit: credit,
+      note, paidCash: Number(paidCash || 0), paidBank: Number(paidBank || 0), supplierRef, invoiceDate: invoiceDate || null,
     });
-    if (res) { notify(`${t("pur.stockUpdated")} · ${res.ref}`); onClose(); }
+    if (res) {
+      notify(`${t("pur.stockUpdated")} · ${res.ref}${res.excess > 0 ? ` · ${t("pur.excessShort", { x: money(res.excess) })}` : ""}`);
+      onClose();
+    } else notify(t("pur.needSupplierCredit"), "warn");
   };
 
   return (
@@ -262,18 +324,29 @@ function PurchaseBuilder({ onClose }: { onClose: () => void }) {
       footer={
         <>
           <Button variant="ghost" onClick={onClose}>{t("common.cancel")}</Button>
-          <Button icon="check" size="lg" onClick={save} disabled={!lines.length}>
-            {t("pur.receive")} · {money(totals.total)} {credit > 0 ? `(${t("led.remaining")} ${money(credit)})` : ""}
+          <Button icon="check" size="lg" onClick={save} disabled={!lines.length || blocked}>
+            {t("pur.receive")} · {money(totals.total)}
           </Button>
         </>
       }>
       <div className="grid gap-4 lg:grid-cols-2">
         <div className="space-y-3">
+          <Button variant="outline" block icon="camera" onClick={() => setScanOpen(true)}>{t("scan.button")}</Button>
+          {scanOpen ? <InvoiceScan onClose={() => setScanOpen(false)} onApply={(r) => { applyScan(r); setScanOpen(false); }} /> : null}
           <Field label={t("pur.supplier")}>
             <Select value={supplierId} onChange={(e) => setSupplierId(e.target.value)}>
+              <option value="">{t("common.none")}</option>
               {snap.suppliers.map((s) => <option key={s.id} value={s.id}>{s.name} — {t("led.debt")} {money(s.balance)}</option>)}
             </Select>
           </Field>
+          <div className="grid grid-cols-2 gap-2">
+            <Field label={`${t("scan.invoiceNo")} (${t("common.optional")})`}>
+              <Input value={supplierRef} onChange={(e) => setSupplierRef(e.target.value)} placeholder="F-4512" />
+            </Field>
+            <Field label={`${t("scan.invoiceDate")} (${t("common.optional")})`}>
+              <Input type="date" value={invoiceDate} onChange={(e) => setInvoiceDate(e.target.value)} />
+            </Field>
+          </div>
           <Field label={t("common.product")}>
             <SearchInput value={q} onChange={setQ} placeholder={t("pos.search")} onEnter={() => results[0] && addProduct(results[0])} />
           </Field>
@@ -307,14 +380,11 @@ function PurchaseBuilder({ onClose }: { onClose: () => void }) {
                   {num(m, 1)}%
                 </button>
               ))}
-              {Number(freeAmount.replace(/[^\d.]/g, "")) > 0 ? (() => {
-                const c = Number(freeAmount.replace(/[^\d.]/g, "")) || 0;
-                return (
-                  <span className="tnum ms-auto text-[10.5px] font-extrabold text-brand-700 dark:text-brand-300">
-                    {t("free.sellComputed")}: {money(sellFromMargin(c, freeMargin))}
-                  </span>
-                );
-              })() : null}
+              {Number(decimalInput(freeAmount)) > 0 ? (
+                <span className="tnum ms-auto text-[10.5px] font-extrabold text-brand-700 dark:text-brand-300">
+                  {t("free.sellComputed")}: {money(sellFromMargin(Number(decimalInput(freeAmount)) || 0, freeMargin))}
+                </span>
+              ) : null}
             </div>
 
             {freeLines.length ? (
@@ -322,12 +392,12 @@ function PurchaseBuilder({ onClose }: { onClose: () => void }) {
                 <span className="text-[10px] font-extrabold text-ink-400">{t("free.lines")}:</span>
                 {freeLines.map((l) => (
                   <span key={l.id} className="tnum inline-flex items-center gap-1 rounded-lg bg-white px-2 py-1 text-[11px] font-extrabold shadow-sm dark:bg-ink-900">
-                    {num(l.displayQty, 2)} × {money(l.price)} = {money(l.displayQty * l.price)}
+                    {num(l.displayQty, 2)} × {money(l.price)} = {money(lineTotal(l))}
                     <button onClick={() => setLines((ls) => ls.filter((x) => x.id !== l.id))} className="text-ink-300 transition hover:text-rose-600"><Icon name="x" size={11} /></button>
                   </span>
                 ))}
                 <span className="tnum ms-auto text-[11.5px] font-extrabold text-gold-500">
-                  {money(freeLines.reduce((a, l) => a + l.displayQty * l.price, 0))}
+                  {money(sum2(freeLines.map(lineTotal)))}
                 </span>
               </div>
             ) : (
@@ -365,35 +435,38 @@ function PurchaseBuilder({ onClose }: { onClose: () => void }) {
         </div>
 
         <div className="space-y-3">
-          <Card className="max-h-64 overflow-y-auto">
+          <Card className="max-h-72 overflow-y-auto">
             {lines.length === 0 ? <EmptyState icon="truck" title={t("pos.empty")} hint={t("pur.items")} /> : (
               <ul className="divide-y divide-ink-100 dark:divide-white/[0.06]">
                 {lines.map((l) => {
-                  const p = snap.products.find((x) => x.id === l.productId)!;
+                  const p = snap.products.find((x) => x.id === l.productId);
                   return (
                     <li key={l.id} className="p-2">
                       <div className="flex items-center gap-2">
                         <span className="text-lg">{l.emoji}</span>
                         <span className="min-w-0 flex-1 truncate text-[12px] font-extrabold">{l.name}</span>
-                        <span className="tnum text-[12px] font-extrabold">{money(l.displayQty * l.price)}</span>
+                        <span className="tnum text-[12px] font-extrabold">{money(lineTotal(l))}</span>
                         <IconButton icon="x" label={t("common.delete")} variant="ghost" size={26} onClick={() => setLines((ls) => ls.filter((x) => x.id !== l.id))} />
                       </div>
                       <div className="mt-1.5 grid grid-cols-3 gap-1.5">
-                        <Select className="h-8 text-[11px]" value={l.unit}
+                        <Select className="h-8 text-[11px]" value={l.unit} disabled={!p}
                           onChange={(e) => {
+                            if (!p) return;
                             const u = e.target.value;
-                            setLines((ls) => ls.map((x) => (x.id === l.id ? { ...x, unit: u, factor: factorFor(p, u), price: Math.round(p.costPrice * factorFor(p, u) * 100) / 100 } : x)));
+                            setLines((ls) => ls.map((x) => (x.id === l.id ? { ...x, unit: u, factor: factorFor(p, u), price: costFor(p, u) } : x)));
                           }}>
-                          {unitOptions(p).map((u) => <option key={u} value={u}>{unitSymbol(u)}</option>)}
+                          {(p ? unitOptions(p) : [l.unit]).map((u) => <option key={u} value={u}>{unitSymbol(u)}</option>)}
                         </Select>
-                        <Input className="tnum h-8 text-[11px] font-extrabold" value={String(l.displayQty)} inputMode="decimal"
-                          onChange={(e) => setLines((ls) => ls.map((x) => (x.id === l.id ? { ...x, displayQty: Number(e.target.value.replace(/[^\d.]/g, "") || 0) } : x)))} />
-                        <Input className="tnum h-8 text-[11px] font-extrabold" value={String(l.price)} inputMode="decimal"
-                          onChange={(e) => setLines((ls) => ls.map((x) => (x.id === l.id ? { ...x, price: Number(e.target.value.replace(/[^\d.]/g, "") || 0) } : x)))} />
+                        <Input className="tnum h-8 text-[11px] font-extrabold" value={String(l.displayQty)} inputMode="decimal" aria-label={t("pos.qty")}
+                          onChange={(e) => setLines((ls) => ls.map((x) => (x.id === l.id ? { ...x, displayQty: Number(decimalInput(e.target.value) || 0) } : x)))} />
+                        <Input className="tnum h-8 text-[11px] font-extrabold" value={String(l.price)} inputMode="decimal" aria-label={t("pos.price")}
+                          onChange={(e) => setLines((ls) => ls.map((x) => (x.id === l.id ? { ...x, price: Number(decimalInput(e.target.value) || 0) } : x)))} />
                       </div>
-                      <p className="tnum mt-1 text-[10px] font-bold text-ink-400">
-                        = {num(l.displayQty * l.factor, 3)} {unitSymbol(p.baseUnit)} · {t("inv.stock")} {num(p.stock, 2)} → {num(p.stock + l.displayQty * l.factor, 2)}
-                      </p>
+                      {p ? (
+                        <p className="tnum mt-1 text-[10px] font-bold text-ink-400">
+                          = {num(l.displayQty * l.factor, 3)} {unitSymbol(p.baseUnit)} · {t("inv.stock")} {num(p.stock, 2)} → {num(p.stock + l.displayQty * l.factor, 2)}
+                        </p>
+                      ) : null}
                     </li>
                   );
                 })}
@@ -402,21 +475,22 @@ function PurchaseBuilder({ onClose }: { onClose: () => void }) {
           </Card>
 
           <div className="grid grid-cols-2 gap-2">
-            <Field label={t("pos.discount")}><Input value={discount} inputMode="decimal" onChange={(e) => setDiscount(e.target.value.replace(/[^\d.]/g, ""))} className="tnum font-extrabold" /></Field>
+            <Field label={t("pos.discount")}><Input value={discount} inputMode="decimal" onChange={(e) => setDiscount(decimalInput(e.target.value))} className="tnum font-extrabold" /></Field>
             <Field label={t("pur.total")}><Input value={money(totals.total)} readOnly className="tnum bg-ink-50 font-extrabold dark:bg-white/5" /></Field>
-            <Field label={t("pos.cash")}><Input value={paidCash} inputMode="decimal" onChange={(e) => setPaidCash(e.target.value.replace(/[^\d.]/g, ""))} className="tnum font-extrabold" /></Field>
-            <Field label={t("led.bank")}><Input value={paidBank} inputMode="decimal" onChange={(e) => setPaidBank(e.target.value.replace(/[^\d.]/g, ""))} className="tnum font-extrabold" /></Field>
+            <Field label={t("pos.cash")}><Input value={paidCash} inputMode="decimal" onChange={(e) => setPaidCash(decimalInput(e.target.value))} className="tnum font-extrabold" /></Field>
+            <Field label={t("led.bank")}><Input value={paidBank} inputMode="decimal" onChange={(e) => setPaidBank(decimalInput(e.target.value))} className="tnum font-extrabold" /></Field>
           </div>
           <div className="flex flex-wrap gap-1.5">
             <Button size="xs" variant="outline" onClick={() => { setPaidCash(totals.total.toFixed(2)); setPaidBank("0"); }}>{t("pos.payCash")} 100%</Button>
-            <Button size="xs" variant="outline" onClick={() => { setPaidCash("0"); setPaidBank("0"); }}>{t("pos.payCredit")} 100%</Button>
-            <Button size="xs" variant="outline" onClick={() => { setPaidCash((totals.total / 2).toFixed(2)); setPaidBank("0"); }}>50 / 50</Button>
+            <Button size="xs" variant="outline" onClick={() => { setPaidCash("0"); setPaidBank("0"); }}>{t("pur.onCredit")} 100%</Button>
+            <Button size="xs" variant="outline" onClick={() => { setPaidCash(round2(totals.total / 2).toFixed(2)); setPaidBank("0"); }}>50 / 50</Button>
+            {supplier && supplier.balance > 0 ? (
+              <Button size="xs" variant="outline" onClick={() => { setPaidCash(round2(totals.total + supplier.balance).toFixed(2)); setPaidBank("0"); }}>{t("pur.payAll")}</Button>
+            ) : null}
           </div>
-          <div className={cx("rounded-2xl p-3 text-[12px] font-extrabold", credit > 0 ? "bg-rose-50 text-rose-800 dark:bg-rose-500/10 dark:text-rose-200" : "bg-emerald-50 text-emerald-800 dark:bg-emerald-500/10 dark:text-emerald-200")}>
-            {credit > 0 ? `${t("led.remaining")} ${t("led.debt")}: ${money(credit)} → ${supplier?.name ?? ""} (${money((supplier?.balance ?? 0) + credit)})` : `${t("pos.paid")} ${money(paid)} · ${t("led.noDebt")}`}
-          </div>
+          <PurchasePayBox total={totals.total} supplier={supplier} cash={paidCash} bank={paidBank} />
           <Field label={`${t("pos.note")} (${t("common.optional")})`}>
-            <Input value={note} onChange={(e) => setNote(e.target.value)} placeholder={lang === "ar" ? "فاتورة المورد رقم 4512" : "Supplier invoice #4512"} />
+            <Input value={note} onChange={(e) => setNote(e.target.value)} placeholder={lang === "ar" ? "ملاحظة" : "Note"} />
           </Field>
         </div>
       </div>
@@ -446,10 +520,11 @@ function FreePurchaseModal({ onClose, onAddLine }: { onClose: () => void; onAddL
 
   const q = Number(qty || 0);
   const p = Number(price || 0);
-  const total = Math.round(q * p * 100) / 100;
-  const paid = Number(paidCash || 0) + Number(paidBank || 0);
-  const credit = Math.max(0, total - paid);
+  const total = round2(q * p);
+  const paid = round2(Number(paidCash || 0) + Number(paidBank || 0));
+  const credit = round2(Math.max(0, total - paid));
   const supplier = snap.suppliers.find((s) => s.id === supplierId) ?? null;
+  const blocked = !onAddLine && purchaseBlocked(total, supplier, paidCash, paidBank);
 
   const build = () => {
     const prod = openProduct({
@@ -462,19 +537,20 @@ function FreePurchaseModal({ onClose, onAddLine }: { onClose: () => void; onAddL
 
   const submit = () => {
     if (total <= 0) { notify(t("free.price"), "warn"); return; }
+    if (blocked) { notify(t("pur.needSupplierCredit"), "warn"); return; }
     const line = build();
     if (!line) return;
     if (onAddLine) { onAddLine(line); onClose(); return; }
     const res = recordPurchase({
       lines: [line], discount: 0, supplierId: supplier?.id ?? null, supplierName: supplier?.name ?? null,
-      note: desc || t("free.purchase"), paidCash: Number(paidCash || 0), paidBank: Number(paidBank || 0), paidCredit: credit,
+      note: desc || t("free.purchase"), paidCash: Number(paidCash || 0), paidBank: Number(paidBank || 0),
     });
     if (res) { notify(`${t("free.created")} · ${res.ref} · ${money(res.total)}`); onClose(); }
   };
 
   return (
     <Modal open onClose={onClose} size="md" icon="cash" title={t("free.purchase")} sub={t("free.sub")}
-      footer={<Button block size="lg" icon="check" disabled={total <= 0} onClick={submit}>{onAddLine ? t("common.add") : t("pur.receive")} · {money(total)}</Button>}>
+      footer={<Button block size="lg" icon="check" disabled={total <= 0 || blocked} onClick={submit}>{onAddLine ? t("common.add") : t("pur.receive")} · {money(total)}</Button>}>
       <div className="space-y-3">
         <div className="rounded-2xl bg-ink-950 p-3 text-white dark:bg-white dark:text-ink-950">
           <div className="flex items-end justify-between gap-3">
@@ -517,10 +593,10 @@ function FreePurchaseModal({ onClose, onAddLine }: { onClose: () => void; onAddL
 
         <div className="grid gap-2 sm:grid-cols-2">
           <Field label={`${t("free.unitPrice")} / ${unitSymbol(unit)}`} required>
-            <Input value={price} inputMode="decimal" onChange={(e) => setPrice(e.target.value.replace(/[^\d.]/g, ""))} className="tnum text-center text-xl font-extrabold" autoFocus />
+            <Input value={price} inputMode="decimal" onChange={(e) => setPrice(decimalInput(e.target.value))} className="tnum text-center text-xl font-extrabold" autoFocus />
           </Field>
           <Field label={`${t("free.qty")} (${unitSymbol(unit)})`}>
-            <Input value={qty} inputMode="decimal" onChange={(e) => setQty(e.target.value.replace(/[^\d.]/g, ""))} className="tnum text-center text-xl font-extrabold" />
+            <Input value={qty} inputMode="decimal" onChange={(e) => setQty(decimalInput(e.target.value))} className="tnum text-center text-xl font-extrabold" />
           </Field>
         </div>
 
@@ -557,19 +633,15 @@ function FreePurchaseModal({ onClose, onAddLine }: { onClose: () => void; onAddL
               </Select>
             </Field>
             <div className="grid grid-cols-2 gap-2">
-              <Field label={t("pos.cash")}><Input value={paidCash} inputMode="decimal" placeholder="0" onChange={(e) => setPaidCash(e.target.value.replace(/[^\d.]/g, ""))} className="tnum font-extrabold" /></Field>
-              <Field label={t("led.bank")}><Input value={paidBank} inputMode="decimal" placeholder="0" onChange={(e) => setPaidBank(e.target.value.replace(/[^\d.]/g, ""))} className="tnum font-extrabold" /></Field>
+              <Field label={t("pos.cash")}><Input value={paidCash} inputMode="decimal" placeholder="0" onChange={(e) => setPaidCash(decimalInput(e.target.value))} className="tnum font-extrabold" /></Field>
+              <Field label={t("led.bank")}><Input value={paidBank} inputMode="decimal" placeholder="0" onChange={(e) => setPaidBank(decimalInput(e.target.value))} className="tnum font-extrabold" /></Field>
             </div>
             <div className="flex flex-wrap gap-1.5">
               <Button size="xs" variant="outline" onClick={() => { setPaidCash(total.toFixed(2)); setPaidBank("0"); }}>{t("pos.payCash")} 100%</Button>
-              <Button size="xs" variant="outline" onClick={() => { setPaidCash("0"); setPaidBank("0"); }}>{t("pos.payCredit")} 100%</Button>
+              <Button size="xs" variant="outline" onClick={() => { setPaidCash("0"); setPaidBank("0"); }}>{t("pur.onCredit")} 100%</Button>
               <Button size="xs" variant="outline" onClick={() => { setPaidCash("0"); setPaidBank(total.toFixed(2)); }}>{t("led.bank")} 100%</Button>
             </div>
-            {credit > 0 ? (
-              <p className="rounded-xl bg-rose-50 p-2.5 text-[11px] font-extrabold text-rose-700 dark:bg-rose-500/10 dark:text-rose-300">
-                {t("led.remaining")} {money(credit)} → {supplier?.name ?? t("common.none")}{supplier ? ` (${t("led.debt")} ${money(supplier.balance + credit)})` : ""}
-              </p>
-            ) : null}
+            <PurchasePayBox total={total} supplier={supplier} cash={paidCash} bank={paidBank} />
           </div>
         ) : null}
 

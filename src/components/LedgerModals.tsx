@@ -1,5 +1,6 @@
 "use client";
 
+import { decimalInput, round2 } from "@/lib/money";
 import React, { useState } from "react";
 import { useI18n } from "@/lib/i18n";
 import { useStore, uid } from "@/lib/store";
@@ -7,6 +8,7 @@ import { Badge, Button, Field, Icon, IconButton, Input, Modal, Sheet, TD, TH, Ta
 import { ageingFor, partyTotals, statementFor, toCSV } from "@/lib/metrics";
 import { download, shareText } from "@/lib/download";
 import type { Customer, Supplier } from "@/lib/types";
+import { printNow } from "@/lib/print";
 
 export type PartyType = "customer" | "supplier";
 
@@ -16,36 +18,42 @@ export function PaymentModal({ type, id, name, balance, onClose, onSave }: {
   onSave: (amount: number, method: "cash" | "bank" | "outside", note: string) => void;
 }) {
   const { t, money, num } = useI18n();
-  const [amount, setAmount] = useState(balance.toFixed(2));
+  const owed = Math.max(0, balance);
+  const [amount, setAmount] = useState(owed.toFixed(2));
   const [method, setMethod] = useState<"cash" | "bank" | "outside">("cash");
   const [note, setNote] = useState("");
   const v = Number(amount || 0);
+  // what the account shows afterwards; below zero = an advance (kept, never lost)
+  const after = round2(balance - v);
   return (
     <Modal open onClose={onClose} size="sm" icon={type === "customer" ? "cash" : "wallet"}
       title={type === "customer" ? t("led.collect") : t("led.pay")} sub={`${name} · ${t("led.balance")} ${money(balance)}`}
       footer={
         <Button block size="lg" icon="check" disabled={v <= 0} onClick={() => onSave(v, method, note)}>
-          {t("common.save")} · {money(Math.min(v, balance))}
+          {t("common.save")} · {money(v)}
         </Button>
       }>
       <div className="space-y-3">
         <div className="grid grid-cols-2 gap-2">
-          <button onClick={() => setAmount(balance.toFixed(2))} className="rounded-2xl border border-mint-500 bg-mint-500/10 p-3 text-start transition hover:bg-mint-500/20">
+          <button onClick={() => setAmount(owed.toFixed(2))} className="rounded-2xl border border-mint-500 bg-mint-500/10 p-3 text-start transition hover:bg-mint-500/20">
             <p className="text-[11px] font-extrabold text-ink-500 dark:text-ink-300">{t("led.full")}</p>
-            <p className="tnum text-lg font-extrabold text-emerald-700 dark:text-emerald-400">{money(balance)}</p>
+            <p className="tnum text-lg font-extrabold text-emerald-700 dark:text-emerald-400">{money(owed)}</p>
           </button>
           <div className="rounded-2xl border border-ink-200 p-3 dark:border-white/10">
             <p className="text-[11px] font-extrabold text-ink-500 dark:text-ink-300">{t("led.partial")}</p>
-            <Input value={amount} inputMode="decimal" onChange={(e) => setAmount(e.target.value.replace(/[^\d.]/g, ""))} className="tnum mt-1 h-9 font-extrabold" />
+            <Input value={amount} inputMode="decimal" onChange={(e) => setAmount(decimalInput(e.target.value))} className="tnum mt-1 h-9 font-extrabold" />
           </div>
         </div>
         <div className="flex flex-wrap gap-1.5">
           {[0.25, 0.5, 0.75].map((p) => (
-            <button key={p} onClick={() => setAmount((balance * p).toFixed(2))} className="tnum rounded-lg border border-ink-200 px-2.5 py-1 text-[11px] font-extrabold hover:border-brand-400 dark:border-white/10">
+            <button key={p} onClick={() => setAmount(round2(owed * p).toFixed(2))} className="tnum rounded-lg border border-ink-200 px-2.5 py-1 text-[11px] font-extrabold hover:border-brand-400 dark:border-white/10">
               {num(p * 100, 0)}%
             </button>
           ))}
         </div>
+        <p className={cx("tnum rounded-xl px-2.5 py-2 text-[11.5px] font-extrabold", after < 0 ? "bg-amber-50 text-amber-800 dark:bg-amber-500/10 dark:text-amber-200" : "bg-ink-50 text-ink-600 dark:bg-white/5 dark:text-ink-200")}>
+          {t("led.after")}: {money(after)}{after < 0 ? ` · ${t(type === "customer" ? "led.advanceCustomer" : "led.advanceSupplier", { x: money(-after) })}` : ""}
+        </p>
         <Field label={t("led.source")}>
           <div className="grid grid-cols-3 gap-1.5">
             {([["cash", "led.drawer", "cash"], ["bank", "led.bank", "bank"], ["outside", "led.outside", "wallet"]] as const).map(([m, label, icon]) => (
@@ -105,7 +113,7 @@ export function StatementSheet({ type, id, name, onClose }: { type: PartyType; i
             download(`${name}-statement.csv`, toCSV([["date", "ref", "label", "debit", "credit", "balance"], ...rows.filter((r) => r.date).map((r) => [r.date, r.ref, r.label, r.debit, r.credit, r.balance])]));
             notify(t("rep.export"));
           }}>{t("led.export")}</Button>
-          <Button variant="outline" icon="printer" onClick={() => window.print()}>{t("pos.print")}</Button>
+          <Button variant="outline" icon="printer" onClick={() => printNow()}>{t("pos.print")}</Button>
           <Button icon="send" onClick={send}>{t("led.send")}</Button>
         </>
       }>
@@ -182,12 +190,12 @@ export function PartyEditor({ type, row, onClose, onSave }: {
         </div>
         {type === "customer" ? (
           <Field label={t("led.limit")} hint={t("pos.overLimit")}>
-            <Input value={d.creditLimit} inputMode="decimal" onChange={(e) => setD({ ...d, creditLimit: e.target.value.replace(/[^\d.]/g, "") })} className="tnum font-extrabold" />
+            <Input value={d.creditLimit} inputMode="decimal" onChange={(e) => setD({ ...d, creditLimit: decimalInput(e.target.value) })} className="tnum font-extrabold" />
           </Field>
         ) : null}
         {!row ? (
           <Field label={t("led.opening")}>
-            <Input value={d.opening} inputMode="decimal" onChange={(e) => setD({ ...d, opening: e.target.value.replace(/[^\d.]/g, "") })} className="tnum font-extrabold" />
+            <Input value={d.opening} inputMode="decimal" onChange={(e) => setD({ ...d, opening: decimalInput(e.target.value) })} className="tnum font-extrabold" />
           </Field>
         ) : null}
         <Field label={`${t("pos.note")} (${t("common.optional")})`}><Textarea value={d.note} onChange={(e) => setD({ ...d, note: e.target.value })} /></Field>

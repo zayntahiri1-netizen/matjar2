@@ -3,6 +3,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
 import { useI18n } from "@/lib/i18n";
 import { isNative, isStandalone, nativePlatform, nativeVersion } from "@/lib/native";
+import { watchPrinting } from "@/lib/print";
 import { Button, cx } from "./ui";
 
 type PWAState = {
@@ -28,6 +29,8 @@ export function PWA({ children }: { children?: React.ReactNode }) {
   const [deferred, setDeferred] = useState<BIPEvent | null>(null);
   const [standalone, setStandalone] = useState(false);
   const [platform, setPlatform] = useState("web");
+  // Ctrl+P on an open receipt prints the receipt, not a blank page
+  useEffect(() => watchPrinting(), []);
   const [swReady, setSwReady] = useState(false);
   const [updateReady, setUpdateReady] = useState(false);
   const [online, setOnline] = useState(true);

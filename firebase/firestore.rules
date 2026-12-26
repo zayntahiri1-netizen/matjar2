@@ -1,13 +1,19 @@
 rules_version = '2';
 
-// Who may read and change the shop's private data (website, Android app, desktop program):
-// the e-mail addresses in `owners`, and only once Firebase has confirmed that the inbox is
-// theirs (email_verified), so nobody can take the shop by signing up first with the owner's address.
+// Who may read and change the shops' private data (website, Android app, desktop program).
 //
+// OWNER — the e-mail addresses in `owners`, once Firebase has confirmed that the inbox is theirs
+// (email_verified), so nobody can take the shop by signing up first with the owner's address.
 // The list is written at deploy time by scripts/termux-deploy.sh, so no address is kept in the
 // public repository: by default the Google account signed in to the Firebase CLI, or the
 // addresses in ADMIN_EMAILS="a@x.com,b@y.com" (remembered for later releases).
 // The placeholder below matches no account, so rules deployed without the script lock the shop.
+//
+// WORKER — an account the owner created in the app (Staff page). It has a member document,
+// stores/main/members/{uid}, written by the owner only: shop, permissions, active.
+// A worker reads his own shop's catalogue (shops, categories, products, customers, suppliers)
+// and only the sales, purchases, payments, expenses, shifts and log lines he created himself
+// (field `by`). Nothing of another shop, nothing another worker did.
 service cloud.firestore {
   match /databases/{database}/documents {
 
@@ -19,23 +25,115 @@ service cloud.firestore {
         && request.auth.token.email.lower() in owners;
     }
 
-    // stores/main and every list of the shop: products, sales, customers, debts…
-    match /stores/{storeId} {
-      allow read, write: if isOwner();
+    function memberPath(storeId) {
+      return /databases/$(database)/documents/stores/$(storeId)/members/$(request.auth.uid);
+    }
+    function isMember(storeId) {
+      return request.auth != null
+        && exists(memberPath(storeId))
+        && get(memberPath(storeId)).data.active == true;
+    }
+    function member(storeId) {
+      return get(memberPath(storeId)).data;
+    }
+    function hasPerm(storeId, p) {
+      return member(storeId).perms.get(p, false) == true;
+    }
 
+    // rows a worker only sees when he created them himself
+    function ownEntity(entity) {
+      return entity in ['sales', 'saleItems', 'purchases', 'purchaseItems', 'payments', 'expenses', 'shifts', 'audit'];
+    }
+    // his shop's catalogue and parties
+    function shopEntity(entity) {
+      return entity in ['shops', 'categories', 'products', 'customers', 'suppliers'];
+    }
+
+    function workerMayRead(storeId, entity) {
+      return (ownEntity(entity) && resource.data.by == request.auth.uid)
+        || (entity == 'staff' && resource.data.uid == request.auth.uid)
+        || (shopEntity(entity) && resource.data.shopId == member(storeId).shopId);
+    }
+
+    function inMyShop(storeId) {
+      return request.resource.data.shopId == member(storeId).shopId;
+    }
+    function deleting() {
+      return request.resource.data.get('_deleted', false) == true;
+    }
+    function isOpenItem(id) {
+      return id.matches('cat-open-items.*');
+    }
+    // what a worker's own row may be: his, in his shop, and allowed by his permissions
+    function ownRowAllowed(storeId, entity) {
+      return request.resource.data.by == request.auth.uid
+        && inMyShop(storeId)
+        && (!(entity in ['purchases', 'purchaseItems']) || hasPerm(storeId, 'canPurchase'))
+        && (entity != 'expenses' || hasPerm(storeId, 'canExpense'))
+        && (entity != 'payments' || hasPerm(storeId, 'canManageDebt') || hasPerm(storeId, 'canPurchase'))
+        && (entity != 'sales' || request.resource.data.get('status', '') != 'return' || hasPerm(storeId, 'canRefund'))
+        && (!deleting() || hasPerm(storeId, 'canDelete'));
+    }
+    // stock moves of a sale or a purchase (only these fields of a product change)
+    function stockOnly(storeId) {
+      let keys = request.resource.data.diff(resource.data).affectedKeys();
+      return keys.hasOnly(['stock', 'purchasedQty', 'updatedAt', '_ts'])
+        || (hasPerm(storeId, 'canPurchase') && keys.hasOnly(['stock', 'purchasedQty', 'costPrice', 'updatedAt', '_ts']));
+    }
+
+    function workerMayCreate(storeId, entity, docId) {
+      return (ownEntity(entity) && ownRowAllowed(storeId, entity))
+        || (entity == 'customers' && inMyShop(storeId))
+        || (entity == 'suppliers' && inMyShop(storeId) && (hasPerm(storeId, 'canPurchase') || hasPerm(storeId, 'canManageDebt')))
+        || (entity == 'products' && inMyShop(storeId)
+            && (hasPerm(storeId, 'canManageStock') || isOpenItem(request.resource.data.get('categoryId', ''))))
+        || (entity == 'categories' && inMyShop(storeId) && (hasPerm(storeId, 'canManageStock') || isOpenItem(docId)));
+    }
+
+    function workerMayUpdate(storeId, entity) {
+      return resource.data.get('shopId', '') == member(storeId).shopId
+        && (
+          (ownEntity(entity) && resource.data.get('by', '') == request.auth.uid && ownRowAllowed(storeId, entity)
+            && (entity != 'sales' || hasPerm(storeId, 'canRefund') || hasPerm(storeId, 'canDelete')))
+          || (entity == 'customers' && inMyShop(storeId) && (!deleting() || hasPerm(storeId, 'canDelete')))
+          || (entity == 'suppliers' && inMyShop(storeId) && !deleting()
+              && (hasPerm(storeId, 'canPurchase') || hasPerm(storeId, 'canManageDebt')))
+          || (entity == 'products' && inMyShop(storeId) && (hasPerm(storeId, 'canManageStock') || stockOnly(storeId)))
+          || (entity == 'categories' && inMyShop(storeId) && hasPerm(storeId, 'canManageStock'))
+        );
+    }
+
+    // stores/main: the business marker (workers read it to know the store exists)
+    match /stores/{storeId} {
+      allow read: if isOwner() || isMember(storeId);
+      allow write: if isOwner();
+
+      // every list of the shops: products, sales, customers, debts…
       match /{entity}/{docId} {
-        allow read, write: if isOwner() && entity != '_batches';
+        allow read: if isOwner() && entity != '_batches' && entity != 'members'
+          || (entity != '_batches' && entity != 'members' && isMember(storeId) && workerMayRead(storeId, entity));
+        allow create: if isOwner() && entity != '_batches'
+          || (entity != '_batches' && entity != 'members' && isMember(storeId) && workerMayCreate(storeId, entity, docId));
+        allow update: if isOwner() && entity != '_batches'
+          || (entity != '_batches' && entity != 'members' && isMember(storeId) && workerMayUpdate(storeId, entity));
+        allow delete: if isOwner() && entity != '_batches';
+      }
+
+      // worker accounts: the owner writes them, a worker reads his own
+      match /members/{uid} {
+        allow read: if isOwner() || (request.auth != null && request.auth.uid == uid);
+        allow write: if isOwner();
       }
 
       // sync receipts: created once and never overwritten, so a replayed batch is refused as a whole
       match /_batches/{batchId} {
-        allow read, create: if isOwner();
+        allow read, create: if isOwner() || isMember(storeId);
         allow update, delete: if false;
       }
     }
 
-    // public storefront: names, selling prices and availability only — readable by everyone
-    match /storefront/{storeId} {
+    // public storefront of each shop: names, selling prices and availability only — readable by everyone
+    match /storefront/{publicId} {
       allow read: if true;
       allow write: if isOwner();
     }

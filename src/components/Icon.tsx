@@ -9,7 +9,8 @@ export type IconName =
   | "globe" | "wifi" | "wifiOff" | "cloud" | "trash" | "edit" | "download" | "upload" | "filter"
   | "arrowUp" | "arrowDown" | "menu" | "pin" | "receipt" | "scale" | "tag" | "calendar" | "phone"
   | "tablet" | "desktop" | "user" | "wallet" | "bank" | "percent" | "layers" | "sparkle" | "lock"
-  | "eye" | "eyeOff" | "refresh" | "send" | "grid" | "list" | "camera" | "more" | "flame" | "trend";
+  | "eye" | "eyeOff" | "refresh" | "send" | "grid" | "list" | "camera" | "more" | "flame" | "trend"
+  | "logout" | "store" | "image" | "key";
 
 const P: Record<IconName, string> = {
   dashboard: "M3 13h8V3H3v10Zm10 8h8V11h-8v10ZM3 21h8v-6H3v6Zm10-12h8V3h-8v6Z",
@@ -75,6 +76,10 @@ const P: Record<IconName, string> = {
   more: "M6 12h.01M12 12h.01M18 12h.01",
   flame: "M12 22c4 0 6.5-2.6 6.5-6 0-4.5-4.5-6-4.5-11-3 1.5-4.5 4-4.5 6.5 0 1.5-.7 2-1.5 1.3A5 5 0 0 1 6.4 10C5.8 11.2 5.5 12.6 5.5 14c0 4.4 2.5 8 6.5 8Z",
   trend: "m3 17 6-6 4 4 8-8m0 0h-6m6 0v6",
+  logout: "M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 17l-5-5 5-5M5 12h11",
+  store: "M3 9.5 4.5 4h15L21 9.5M3 9.5a3 3 0 0 0 6 0 3 3 0 0 0 6 0 3 3 0 0 0 6 0M5 11.5V20h14v-8.5M10 20v-5h4v5",
+  image: "M4 5h16v14H4V5Zm0 11 4.5-4.5 4 4 2.5-2.5L20 18M15.5 9.5h.01",
+  key: "M14.5 9.5a4.5 4.5 0 1 1-9 0 4.5 4.5 0 0 1 9 0ZM13.2 12.7 21 20.5M17.5 17l2-2M19 18.5l1.5-1.5",
 };
 
 export function Icon({

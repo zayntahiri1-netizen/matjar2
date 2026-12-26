@@ -1,10 +1,10 @@
 "use client";
 
 /**
- * Sign-in for the shop's private data. One account per shop (the owner's
- * e-mail, see firebase/firestore.rules); every device — website, Android app,
- * desktop program — signs in once and stays signed in, even offline.
- * Cashiers then switch with their PIN as before.
+ * Sign-in for the shop's private data. The owner signs in with his e-mail (see
+ * firebase/firestore.rules); each sales worker signs in with the user name and password
+ * the owner gave him (lib/workers.ts). Every device — website, Android app, desktop
+ * program — signs in once and stays signed in, even offline, until "Sign out".
  */
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import {
@@ -13,15 +13,22 @@ import {
 } from "firebase/auth";
 import { ADMIN_URL, fb } from "@/lib/firebase";
 import { useI18n } from "@/lib/i18n";
+import { changeOwnPassword, isWorkerEmail, workerEmail } from "@/lib/workers";
 
 /**
  * `verified` = the owner proved the inbox is theirs. The Firestore rules accept
  * only confirmed e-mails, so nobody can take the shop by signing up first with
  * the owner's address.
  */
-export type AuthUser = { uid: string; email: string | null; verified: boolean };
+export type AuthUser = {
+  uid: string;
+  email: string | null;
+  verified: boolean;
+  /** a sales worker's account (user name + password given by the owner): no e-mail to confirm */
+  worker: boolean;
+};
 
-const asUser = (u: User): AuthUser => ({ uid: u.uid, email: u.email, verified: u.emailVerified });
+const asUser = (u: User): AuthUser => ({ uid: u.uid, email: u.email, verified: u.emailVerified, worker: isWorkerEmail(u.email) });
 
 async function sendConfirmation(u: User) {
   try {
@@ -76,6 +83,10 @@ export type AuthApi = {
   ready: boolean;
   user: AuthUser | null;
   signIn: (email: string, password: string) => Promise<void>;
+  /** a worker signs in with the user name the owner gave him */
+  signInWorker: (username: string, password: string) => Promise<void>;
+  /** the signed-in account changes its own password */
+  changePassword: (current: string, next: string) => Promise<void>;
   signUp: (email: string, password: string) => Promise<void>;
   resetPassword: (email: string) => Promise<void>;
   /** Sends the confirmation e-mail again. */
@@ -113,6 +124,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const signIn = useCallback(async (email: string, password: string) => {
     await signInWithEmailAndPassword(fb().auth, email.trim(), password);
+  }, []);
+  const signInWorker = useCallback(async (username: string, password: string) => {
+    await signInWithEmailAndPassword(fb().auth, workerEmail(username), password);
+  }, []);
+  const changePassword = useCallback(async (current: string, next: string) => {
+    const u = fb().auth.currentUser;
+    if (!u) throw Object.assign(new Error("signed out"), { code: "auth/user-not-found" });
+    await changeOwnPassword(u, current, next);
   }, []);
   const signUp = useCallback(async (email: string, password: string) => {
     const cred = await createUserWithEmailAndPassword(fb().auth, email.trim(), password);
@@ -160,8 +179,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const value = useMemo<AuthApi>(
-    () => ({ ready, user, signIn, signUp, resetPassword, resendConfirmation, refresh, inspectEmailCode, applyEmailCode, setNewPassword, signOut }),
-    [ready, user, signIn, signUp, resetPassword, resendConfirmation, refresh, inspectEmailCode, applyEmailCode, setNewPassword, signOut],
+    () => ({ ready, user, signIn, signInWorker, changePassword, signUp, resetPassword, resendConfirmation, refresh, inspectEmailCode, applyEmailCode, setNewPassword, signOut }),
+    [ready, user, signIn, signInWorker, changePassword, signUp, resetPassword, resendConfirmation, refresh, inspectEmailCode, applyEmailCode, setNewPassword, signOut],
   );
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
@@ -192,6 +211,8 @@ export function authErrorKey(e: unknown): string {
       return "auth.err.network";
     case "auth/too-many-requests":
       return "auth.err.tooMany";
+    case "auth/requires-recent-login":
+      return "auth.err.credentials";
     case "auth/operation-not-allowed":
     case "auth/admin-restricted-operation":
       return "auth.err.disabled";

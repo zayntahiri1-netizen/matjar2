@@ -7,34 +7,47 @@ import { useI18n } from "@/lib/i18n";
 import { LANGS } from "@/lib/i18n/dict";
 import { CURRENCIES } from "@/lib/i18n/geo";
 import { useStore, DEVICE_ICON } from "@/lib/store";
+import type { Perms } from "@/lib/types";
 import { capital } from "@/lib/metrics";
+import { AccountSheet, ShopSwitcher } from "./AccountMenu";
 import { Notifications } from "./Notifications";
 import { CommandPalette } from "./CommandPalette";
 import { Icon, type IconName } from "./Icon";
 import { Logo, Wordmark } from "./Logo";
 import { Badge, Button, IconButton, Keypad, Modal, Segmented, Sheet, cx } from "./ui";
 
-type NavItem = { href: string; key: string; icon: IconName; tone?: string };
+/** `perm`: a worker sees the page only with that permission; `owner`: never for workers. */
+type NavItem = { href: string; key: string; icon: IconName; tone?: string; perm?: keyof Perms; owner?: boolean };
 
 const NAV: NavItem[] = [
   { href: "/", key: "nav.dashboard", icon: "dashboard" },
   { href: "/pos", key: "nav.pos", icon: "cart" },
   { href: "/recall", key: "nav.recall", icon: "tag" },
   { href: "/sales", key: "dash.sales", icon: "receipt" },
-  { href: "/inventory", key: "nav.inventory", icon: "box" },
-  { href: "/purchases", key: "nav.purchases", icon: "truck" },
-  { href: "/ledger", key: "nav.ledger", icon: "book" },
-  { href: "/staff", key: "nav.staff", icon: "users" },
-  { href: "/reports", key: "nav.reports", icon: "chart" },
-  { href: "/expenses", key: "nav.expenses", icon: "wallet" },
-  { href: "/settings", key: "nav.settings", icon: "settings" },
-  { href: "/audit", key: "nav.audit", icon: "shield" },
+  { href: "/inventory", key: "nav.inventory", icon: "box", perm: "canManageStock" },
+  { href: "/purchases", key: "nav.purchases", icon: "truck", perm: "canPurchase" },
+  { href: "/ledger", key: "nav.ledger", icon: "book", perm: "canManageDebt" },
+  { href: "/staff", key: "nav.staff", icon: "users", owner: true },
+  { href: "/reports", key: "nav.reports", icon: "chart", owner: true },
+  { href: "/expenses", key: "nav.expenses", icon: "wallet", perm: "canExpense" },
+  { href: "/settings", key: "nav.settings", icon: "settings", owner: true },
+  { href: "/audit", key: "nav.audit", icon: "shield", owner: true },
 ];
+
+const navAllowed = (n: NavItem, isOwner: boolean, can: (p: keyof Perms) => boolean) =>
+  isOwner || (!n.owner && (!n.perm || can(n.perm)));
+
+/** The page of a path ("/inventory/x" → inventory); undefined for pages outside the menu. */
+const navFor = (path: string) => NAV.filter((n) => n.href !== "/").find((n) => path === n.href || path.startsWith(`${n.href}/`));
 
 export function Shell({ children }: { children: React.ReactNode }) {
   const { t, lang, dir, setLang, currency, setCurrency, numbering, setNumbering, onboarded, setOnboarded, detected, applyDetected, money } = useI18n();
-  const { status, pending, lastSync, device, setDevice, snap, currentStaffId, setCurrentStaff, syncNow, notify } = useStore();
+  const { status, pending, lastSync, device, setDevice, snap, currentStaffId, setCurrentStaff, syncNow, notify, isOwner, can, session } = useStore();
   const path = usePathname();
+  const [accountOpen, setAccountOpen] = useState(false);
+  const nav = useMemo(() => NAV.filter((n) => navAllowed(n, isOwner, can)), [isOwner, can]);
+  const here = navFor(path);
+  const blocked = Boolean(here && !navAllowed(here, isOwner, can));
   const [moreOpen, setMoreOpen] = useState(false);
   const [langOpen, setLangOpen] = useState(false);
   const [staffOpen, setStaffOpen] = useState(false);
@@ -62,7 +75,12 @@ export function Shell({ children }: { children: React.ReactNode }) {
     try { localStorage.setItem("tahiro.theme", next); } catch { /* ignore */ }
   };
 
-  const staff = useMemo(() => snap?.staff.find((s) => s.id === currentStaffId) ?? snap?.staff[0] ?? null, [snap, currentStaffId]);
+  const staff = useMemo(
+    () => snap?.staff.find((s) => s.id === currentStaffId) ?? (session?.kind === "worker" ? null : snap?.staff.find((s) => s.role === "owner") ?? snap?.staff[0]) ?? null,
+    [snap, currentStaffId, session],
+  );
+  const who = session?.kind === "worker" ? { name: session.member.name, role: session.member.role, emoji: staff?.emoji ?? "🧑‍💼", color: staff?.color ?? "#0ea5a4" }
+    : staff ? { name: staff.name, role: staff.role, emoji: staff.emoji ?? "👤", color: staff.color } : null;
   const isPos = path === "/pos";
 
   const statusPill = (
@@ -113,7 +131,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
           </Link>
         </div>
         <nav className="thin-scroll flex-1 space-y-0.5 overflow-y-auto px-2.5 pb-4">
-          {NAV.map((n) => {
+          {nav.map((n) => {
             const active = n.href === "/" ? path === "/" : path.startsWith(n.href);
             return (
               <Link
@@ -153,17 +171,17 @@ export function Shell({ children }: { children: React.ReactNode }) {
             </div>
           </div>
           <button
-            onClick={() => setStaffOpen(true)}
+            onClick={() => setAccountOpen(true)}
             className="mt-2.5 flex w-full items-center gap-2.5 rounded-xl border border-white/10 bg-white/[0.04] p-2 text-start transition hover:bg-white/[0.08]"
           >
-            <span className="grid size-9 shrink-0 place-items-center rounded-lg text-lg" style={{ background: `${staff?.color ?? "#0ea5a4"}22` }}>
-              {staff?.emoji ?? "👤"}
+            <span className="grid size-9 shrink-0 place-items-center rounded-lg text-lg" style={{ background: `${who?.color ?? "#0ea5a4"}22` }}>
+              {who?.emoji ?? "👤"}
             </span>
             <span className="min-w-0 flex-1">
-              <span className="block truncate text-[12px] font-extrabold text-white">{staff?.name ?? t("pos.selectStaff")}</span>
-              <span className="block truncate text-[10px] text-ink-300">{staff ? t(`staff.${staff.role}`) : t("pos.enterPin")}</span>
+              <span className="block truncate text-[12px] font-extrabold text-white">{who?.name ?? t("pos.selectStaff")}</span>
+              <span className="block truncate text-[10px] text-ink-300">{who ? `${t(`staff.${who.role}`)} · ${snap?.shop.name ?? ""}` : t("pos.enterPin")}</span>
             </span>
-            <Icon name="chevronDown" size={14} className="text-ink-400 rtl:rotate-0" />
+            <Icon name="logout" size={15} className="text-ink-400" />
           </button>
         </div>
       </aside>
@@ -222,22 +240,24 @@ export function Shell({ children }: { children: React.ReactNode }) {
               <span className="hidden sm:inline text-ink-400">·</span>
               <span className="hidden sm:inline">{currency}</span>
             </button>
-            <button onClick={() => setStaffOpen(true)} className="hidden h-9 items-center gap-2 rounded-xl border border-ink-200 bg-white px-2 dark:border-white/12 dark:bg-white/5 sm:flex" title={t("pos.selectStaff")}>
-              <span className="grid size-6 place-items-center rounded-md text-sm" style={{ background: `${staff?.color ?? "#0ea5a4"}22` }}>{staff?.emoji ?? "👤"}</span>
-              <span className="max-w-24 truncate text-[11px] font-extrabold text-ink-700 dark:text-ink-100">{staff?.name.split(" ")[0] ?? "—"}</span>
+            <div className="hidden md:block"><ShopSwitcher /></div>
+            <button onClick={() => setAccountOpen(true)} className="flex h-9 items-center gap-2 rounded-xl border border-ink-200 bg-white px-2 dark:border-white/12 dark:bg-white/5" title={t("wk.account")}>
+              <span className="grid size-6 place-items-center rounded-md text-sm" style={{ background: `${who?.color ?? "#0ea5a4"}22` }}>{who?.emoji ?? "👤"}</span>
+              <span className="hidden max-w-24 truncate text-[11px] font-extrabold text-ink-700 sm:inline dark:text-ink-100">{who?.name.split(" ")[0] ?? "—"}</span>
             </button>
           </div>
         </header>
 
         <main className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
           <div className={cx("flex min-h-0 flex-1 flex-col overflow-hidden", frame, frameChrome && "my-3 rounded-[28px] border-8 border-ink-900 bg-white shadow-pop dark:border-black dark:bg-ink-950")}>
-            <div className="min-h-0 flex-1 overflow-hidden">{children}</div>
+            <div className="min-h-0 flex-1 overflow-hidden">{blocked ? <NoAccess /> : children}</div>
           </div>
         </main>
 
         {/* ── Mobile bottom bar ──────────────────────────────────── */}
         <nav className="no-print sticky bottom-0 z-40 flex items-stretch justify-around border-t border-ink-100 bg-white/95 px-1 pt-1.5 pb-1 glass safe-bottom lg:hidden dark:border-white/[0.07] dark:bg-ink-950/95">
-          {["/", "/inventory", "/ledger", "/reports"].map((h) => NAV.find((n) => n.href === h)!).map((n) => {
+          {(isOwner ? ["/", "/inventory", "/ledger", "/reports"] : ["/", "/sales", "/ledger", "/inventory"])
+            .map((h) => nav.find((n) => n.href === h)).filter((n): n is NavItem => Boolean(n)).slice(0, 4).map((n) => {
             const active = n.href === "/" ? path === "/" : path.startsWith(n.href);
             return (
               <Link key={n.href} href={n.href} className={cx("flex flex-1 flex-col items-center gap-0.5 rounded-xl py-1.5 text-[10px] font-extrabold transition", active ? "text-brand-600 dark:text-brand-300" : "text-ink-400")}>
@@ -262,7 +282,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
       {/* ── More sheet (mobile) ──────────────────────────────────── */}
       <Sheet open={moreOpen} onClose={() => setMoreOpen(false)} title={t("nav.menu")} sub={t("app.specialty")}>
         <div className="grid grid-cols-3 gap-2">
-          {NAV.map((n) => (
+          {nav.map((n) => (
             <Link key={n.href} href={n.href} onClick={() => setMoreOpen(false)}
               className={cx("flex flex-col items-center gap-1.5 rounded-2xl border p-3 text-center transition", path.startsWith(n.href) && n.href !== "/" ? "border-brand-400 bg-brand-50 text-brand-700 dark:bg-brand-500/10" : "border-ink-100 bg-white text-ink-700 dark:border-white/10 dark:bg-white/[0.03] dark:text-ink-100")}>
               <Icon name={n.icon} size={22} />
@@ -270,6 +290,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
             </Link>
           ))}
         </div>
+        <div className="mt-4 flex flex-wrap items-center gap-2 md:hidden"><ShopSwitcher /></div>
         <div className="mt-4 rounded-2xl border border-ink-100 p-3 dark:border-white/10">
           <p className="text-xs font-extrabold text-ink-700 dark:text-ink-100">{t("status.device")}</p>
           <div className="mt-2 flex flex-wrap gap-1.5">
@@ -331,15 +352,15 @@ export function Shell({ children }: { children: React.ReactNode }) {
       </Sheet>
 
       {/* ── Staff picker ─────────────────────────────────────────── */}
-      <Modal open={staffOpen} onClose={() => setStaffOpen(false)} title={t("pos.selectStaff")} sub={t("staff.ownerNote")} size="sm" icon="users">
+      <Modal open={staffOpen && isOwner} onClose={() => setStaffOpen(false)} title={t("pos.selectStaff")} sub={t("staff.ownerNote")} size="sm" icon="users">
         <div className="space-y-2">
-          {(snap?.staff ?? []).map((s) => (
+          {(snap?.staff ?? []).filter((s) => s.active !== false && !s.uid).map((s) => (
             <button key={s.id} onClick={() => { setStaffOpen(false); setPinFor(s.id); setPin(""); setPinError(false); }}
               className={cx("flex w-full items-center gap-3 rounded-2xl border p-3 text-start transition hover:border-brand-400", s.id === currentStaffId ? "border-brand-500 bg-brand-50 dark:bg-brand-500/10" : "border-ink-200 dark:border-white/10")}>
               <span className="grid size-11 place-items-center rounded-xl text-xl" style={{ background: `${s.color}22` }}>{s.emoji ?? "👤"}</span>
               <span className="min-w-0 flex-1">
                 <span className="block truncate text-sm font-extrabold text-ink-900 dark:text-white">{s.name}</span>
-                <span className="block text-[11px] font-bold text-ink-400">{t(`staff.${s.role}`)} · PIN {s.pin}</span>
+                <span className="block text-[11px] font-bold text-ink-400">{t(`staff.${s.role}`)} · PIN ••••</span>
               </span>
               {s.id === currentStaffId ? <Badge tone="mint" icon="check">{t("staff.active")}</Badge> : <Icon name="lock" size={16} className="text-ink-300" />}
             </button>
@@ -375,6 +396,8 @@ export function Shell({ children }: { children: React.ReactNode }) {
         </div>
       </Modal>
 
+      <AccountSheet open={accountOpen} onClose={() => setAccountOpen(false)} onPickStaff={() => setStaffOpen(true)} />
+
       <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} />
 
       {/* ── Zero-setup onboarding ────────────────────────────────── */}
@@ -382,6 +405,22 @@ export function Shell({ children }: { children: React.ReactNode }) {
 
       {/* ── Toast ────────────────────────────────────────────────── */}
       <ToastHost />
+    </div>
+  );
+}
+
+function NoAccess() {
+  const { t } = useI18n();
+  return (
+    <div className="grid h-full place-items-center p-6">
+      <div className="max-w-sm rounded-3xl border border-ink-100 bg-white p-6 text-center shadow-card dark:border-white/10 dark:bg-ink-900">
+        <span className="mx-auto grid size-12 place-items-center rounded-2xl bg-amber-50 text-amber-600 dark:bg-amber-500/10 dark:text-amber-300"><Icon name="lock" size={22} /></span>
+        <h2 className="mt-3 text-base font-extrabold">{t("wk.noAccess")}</h2>
+        <p className="mt-1 text-[12.5px] font-bold text-ink-500 dark:text-ink-300">{t("wk.noAccessSub")}</p>
+        <Link href="/pos" className="mt-4 inline-flex h-10 items-center gap-2 rounded-xl bg-ink-900 px-4 text-[13px] font-bold text-white dark:bg-white dark:text-ink-900">
+          <Icon name="cart" size={16} /> {t("nav.pos")}
+        </Link>
+      </div>
     </div>
   );
 }

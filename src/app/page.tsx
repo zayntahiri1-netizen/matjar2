@@ -12,10 +12,11 @@ import { unitSymbol } from "@/lib/units";
 import { InvoiceSheet } from "@/components/InvoiceSheet";
 import { buildAlerts, SEVERITY_TONE } from "@/lib/alerts";
 import { ZReport } from "@/components/ZReport";
+import { SummaryPanel } from "@/components/Summary";
 
 export default function DashboardPage() {
   const { t, money, num, pct, date } = useI18n();
-  const { snap, notify } = useStore();
+  const { snap, notify, session, can } = useStore();
   const [period, setPeriod] = useState<"today" | "week" | "month">("today");
   const [chartMode, setChartMode] = useState<"daily" | "monthly">("daily");
   const [invoiceId, setInvoiceId] = useState<string | null>(null);
@@ -48,6 +49,9 @@ export default function DashboardPage() {
       ].sort((a, b) => (a.at < b.at ? 1 : -1)).slice(0, 8),
     };
   }, [snap, period, chartMode, t]);
+
+  // a worker's device holds only his own invoices: his home is his own summary
+  if (session?.kind === "worker" && snap) return <WorkerHome name={session.member.name} can={can} />;
 
   if (!snap || !data) {
     return (
@@ -101,6 +105,8 @@ export default function DashboardPage() {
           <StatTile big icon="book" tone={cap.netDebt >= 0 ? "gold" : "rose"} label={t("kpi.netDebt")} value={money(cap.netDebt)}
             sub={`${t("kpi.receivables")} ${money(cap.receivables)} − ${t("kpi.payables")} ${money(cap.payables)}`} />
         </div>
+
+        <SummaryPanel className="mt-3" />
 
         {/* smart alerts strip */}
         {alerts.length ? (
@@ -450,6 +456,37 @@ function MiniRow({ label, value, tone }: { label: string; value: string; tone?: 
     <div className="flex items-center justify-between gap-2 text-[12px]">
       <span className="font-bold text-ink-500 dark:text-ink-300">{label}</span>
       <span className={cx("tnum font-extrabold", tone === "gold" ? "text-amber-600" : tone === "rose" ? "text-rose-600" : tone === "mint" ? "text-emerald-600" : "text-ink-900 dark:text-white")}>{value}</span>
+    </div>
+  );
+}
+
+
+function WorkerHome({ name, can }: { name: string; can: (p: "canPurchase" | "canManageDebt" | "canManageStock" | "canExpense") => boolean }) {
+  const { t, date } = useI18n();
+  const { snap } = useStore();
+  const links: { href: string; icon: "cart" | "receipt" | "truck" | "book" | "box" | "wallet"; label: string; show: boolean }[] = [
+    { href: "/pos", icon: "cart", label: t("nav.pos"), show: true },
+    { href: "/sales", icon: "receipt", label: t("dash.sales"), show: true },
+    { href: "/purchases", icon: "truck", label: t("nav.purchases"), show: can("canPurchase") },
+    { href: "/ledger", icon: "book", label: t("nav.ledger"), show: can("canManageDebt") },
+    { href: "/inventory", icon: "box", label: t("nav.inventory"), show: can("canManageStock") },
+    { href: "/expenses", icon: "wallet", label: t("nav.expenses"), show: can("canExpense") },
+  ];
+  return (
+    <div className="flex h-full flex-col">
+      <PageHead icon="dashboard" title={`${t("wk.hello")} ${name}`} sub={`${snap?.shop.name ?? ""} · ${date(new Date().toISOString(), "full")}`}
+        actions={<Link href="/pos"><Button size="sm" icon="cart">{t("act.newSale")}</Button></Link>} />
+      <PageBody>
+        <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
+          {links.filter((l) => l.show).map((l) => (
+            <Link key={l.href} href={l.href} className="flex flex-col items-center gap-1.5 rounded-2xl border border-ink-100 bg-white p-4 text-center shadow-card transition hover:border-brand-400 dark:border-white/[0.07] dark:bg-ink-900/70">
+              <Icon name={l.icon} size={22} className="text-brand-600 dark:text-brand-300" />
+              <span className="text-[12px] font-extrabold">{l.label}</span>
+            </Link>
+          ))}
+        </div>
+        <SummaryPanel className="mt-3" />
+      </PageBody>
     </div>
   );
 }

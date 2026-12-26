@@ -1,6 +1,7 @@
 "use client";
 
-import React, { useEffect, useId, useRef } from "react";
+import React, { useEffect, useId, useRef, useSyncExternalStore } from "react";
+import { createPortal } from "react-dom";
 import { Icon, type IconName } from "./Icon";
 
 export { Icon };
@@ -252,25 +253,48 @@ export function SearchInput({
 
 /* ─────────────────────────── Overlays ─────────────────────────── */
 
+/** Open overlays, the last one on top: Escape closes only that one (a window opened from a window). */
+const overlays: number[] = [];
+let overlaySeq = 0;
+const noSubscribe = () => () => undefined;
+
+/**
+ * Escape and page scrolling for an open overlay. Overlays are drawn at the end of the page (a
+ * portal): inside another window they would be clipped by it (its animation and blur make it
+ * the frame of everything inside, even of "fixed" elements).
+ */
+function useOverlay(open: boolean, onClose: () => void, lockScroll: boolean): boolean {
+  const close = useRef(onClose);
+  useEffect(() => { close.current = onClose; });
+  useEffect(() => {
+    if (!open) return;
+    const id = ++overlaySeq;
+    overlays.push(id);
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape" && overlays[overlays.length - 1] === id) close.current(); };
+    document.addEventListener("keydown", onKey);
+    const prev = document.body.style.overflow;
+    if (lockScroll) document.body.style.overflow = "hidden";
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      const i = overlays.indexOf(id);
+      if (i >= 0) overlays.splice(i, 1);
+      if (lockScroll) document.body.style.overflow = overlays.length ? "hidden" : prev;
+    };
+  }, [open, lockScroll]);
+  // false while the page is rendered ahead of time (no document) and during hydration
+  return useSyncExternalStore(noSubscribe, () => true, () => false);
+}
+
 export function Modal({
   open, onClose, title, sub, children, footer, size = "md", icon,
 }: { open: boolean; onClose: () => void; title: React.ReactNode; sub?: React.ReactNode; children: React.ReactNode; footer?: React.ReactNode; size?: "sm" | "md" | "lg" | "xl" | "full"; icon?: IconName }) {
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
-    document.addEventListener("keydown", onKey);
-    const prev = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    return () => {
-      document.removeEventListener("keydown", onKey);
-      document.body.style.overflow = prev;
-    };
-  }, [open, onClose]);
-  if (!open) return null;
+  const client = useOverlay(open, onClose, true);
+  if (!open || !client) return null;
   const widths = { sm: "max-w-md", md: "max-w-2xl", lg: "max-w-4xl", xl: "max-w-6xl", full: "max-w-[96rem]" };
-  return (
-    <div className="fixed inset-0 z-[80] flex items-end justify-center overflow-hidden bg-ink-950/55 p-0 glass sm:items-center sm:p-4" onClick={onClose}>
+  return createPortal(
+    <div className="fixed inset-0 z-[85] flex items-end justify-center overflow-hidden bg-ink-950/55 p-0 glass sm:items-center sm:p-4" onClick={onClose}>
       <div
+        role="dialog" aria-modal="true"
         className={cx("anim-pop no-print relative flex max-h-[94dvh] w-full flex-col overflow-hidden rounded-t-3xl border border-white/40 bg-white shadow-pop dark:border-white/10 dark:bg-ink-900 sm:max-h-[90dvh] sm:rounded-3xl", widths[size])}
         onClick={(e) => e.stopPropagation()}
       >
@@ -291,23 +315,20 @@ export function Modal({
         <div className="thin-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-4 sm:px-5">{children}</div>
         {footer ? <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-ink-100 bg-white/95 px-4 py-3 glass dark:border-white/[0.07] dark:bg-ink-900/95 sm:px-5">{footer}</div> : null}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 
 export function Sheet({
   open, onClose, title, sub, children, footer, wide, flush,
 }: { open: boolean; onClose: () => void; title: React.ReactNode; sub?: React.ReactNode; children: React.ReactNode; footer?: React.ReactNode; wide?: boolean; flush?: boolean }) {
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [open, onClose]);
-  if (!open) return null;
-  return (
+  const client = useOverlay(open, onClose, false);
+  if (!open || !client) return null;
+  return createPortal(
     <div className="fixed inset-0 z-[85] bg-ink-950/55 glass" onClick={onClose}>
       <div
+        role="dialog" aria-modal="true"
         className={cx("anim-slide-in absolute inset-y-0 end-0 flex w-full flex-col border-s border-white/40 bg-white shadow-pop dark:border-white/10 dark:bg-ink-900", wide ? "sm:max-w-3xl" : "sm:max-w-md")}
         onClick={(e) => e.stopPropagation()}
       >
@@ -321,7 +342,8 @@ export function Sheet({
         <div className={cx("min-h-0 flex-1", flush ? "flex flex-col overflow-hidden" : "thin-scroll overflow-y-auto px-4 py-4")}>{children}</div>
         {footer ? <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-ink-100 px-4 py-3 dark:border-white/[0.07]">{footer}</div> : null}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 

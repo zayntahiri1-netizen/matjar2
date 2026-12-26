@@ -3,32 +3,49 @@
  *  • a batch is atomic and gets ONE commit time (= serverTimestamp of every doc in it)
  *  • a batch whose receipt already exists is rejected as a whole (permission-denied),
  *    exactly what firebase/firestore.rules enforce with `allow update: if false`
- *  • relative writes add increments, absolute writes replace the row, deletes leave tombstones
- *  • listeners deliver server-confirmed docs with _ts > cursor, first snapshot = fromCache:false
+ *  • relative writes add increments, absolute writes replace the row, partial (merge) writes
+ *    change only their fields, deletes leave tombstones (which keep shopId / by)
+ *  • listeners deliver server-confirmed docs with _ts > cursor, first snapshot = fromCache:false;
+ *    a scoped listener (worker device) only gets docs whose field matches
+ *  • `refuse` plays the security rules: an op it refuses makes the whole batch fail
  * Devices share one FakeServer; each device gets its own `remote()` view of it.
  */
 import type { Entity } from "../src/lib/types";
-import { COUNTERS, type InflightBatch, type RemoteDoc, type Row, type Storefront, type StorefrontPatch } from "../src/lib/sync/core";
-import type { Remote } from "../src/lib/sync/remote";
+import { COUNTERS, type InflightBatch, type PendingOp, type RemoteDoc, type Row, type Storefront, type StorefrontPatch } from "../src/lib/sync/core";
+import type { Remote, Scope } from "../src/lib/sync/remote";
 import { CURSOR_OVERLAP_MS } from "../src/lib/sync/remote";
 
-type Stored = { row: Row | null; ts: number };
-type Listener = { entity: Entity; since: number; cb: (docs: RemoteDoc[], fromCache: boolean) => void };
+type Stored = { row: Row | null; ts: number; keep?: Row };
+type Listener = { entity: Entity; since: number; scope: Scope | null; cb: (docs: RemoteDoc[], fromCache: boolean) => void };
+
+const r6 = (v: number) => Math.round(v * 1e6) / 1e6;
 
 export class FakeServer {
   docs = new Map<string, Stored>(); // `${entity}/${id}`
   receipts = new Set<string>();
-  storefront: Storefront = { categories: {}, items: {} };
+  storefronts = new Map<string, Storefront>();
   root: Row | null = null;
   clock = 1_000_000;
   reads = 0;
   writes = 0;
   private listeners = new Set<Listener>();
-  private sfListeners = new Set<(sf: Storefront) => void>();
+  private sfListeners = new Set<{ id: string; f: (sf: Storefront) => void }>();
   online = true;
   private waiting: (() => void)[] = [];
   /** when set, the next commit is applied on the server but its acknowledgement never reaches the device */
   dropNextAck = false;
+  /** security rules stand-in: true = this op is not allowed for this device */
+  refuse: ((op: PendingOp, who: string) => boolean) | null = null;
+
+  /** the first shop's public storefront */
+  get storefront(): Storefront {
+    return this.sf("main");
+  }
+  sf(id: string): Storefront {
+    let s = this.storefronts.get(id);
+    if (!s) { s = { categories: {}, items: {} }; this.storefronts.set(id, s); }
+    return s;
+  }
 
   /** lets time pass on the server clock (ms), e.g. between two app sessions */
   tick(ms: number) {
@@ -48,50 +65,67 @@ export class FakeServer {
     return this.docs.get(`${entity}/${id}`)?.row ?? null;
   }
 
-  remote(): Remote {
+  private visible(l: Pick<Listener, "scope">, k: string): boolean {
+    if (!l.scope) return true;
+    const d = this.docs.get(k);
+    const row = d?.row ?? d?.keep ?? null;
+    return Boolean(row && row[l.scope.field] === l.scope.value);
+  }
+
+  remote(scope?: (entity: Entity) => Scope | null, who = "owner"): Remote {
     const server = this;
     return {
       listen(entity, sinceMs, cb) {
-        const l: Listener = { entity, since: Math.max(0, sinceMs - CURSOR_OVERLAP_MS), cb };
+        const l: Listener = { entity, since: Math.max(0, sinceMs - CURSOR_OVERLAP_MS), scope: scope?.(entity) ?? null, cb };
         server.listeners.add(l);
         void server.whenOnline().then(() => {
           if (!server.listeners.has(l)) return;
           const docs: RemoteDoc[] = [];
           for (const [k, v] of server.docs) {
             const [e, id] = k.split("/");
-            if (e === entity && v.ts > l.since) docs.push({ entity, id, row: v.row ? { ...v.row } : null, ts: v.ts });
+            if (e === entity && v.ts > l.since && server.visible(l, k)) docs.push({ entity, id, row: v.row ? { ...v.row } : null, ts: v.ts });
           }
           server.reads += Math.max(1, docs.length);
           cb(docs, false);
         });
         return () => { server.listeners.delete(l); };
       },
-      listenStorefront(cb) {
-        const f = (sf: Storefront) => cb(JSON.parse(JSON.stringify(sf)));
-        server.sfListeners.add(f);
-        void server.whenOnline().then(() => f(server.storefront));
-        return () => server.sfListeners.delete(f);
+      listenStorefront(id, cb) {
+        const entry = { id, f: (sf: Storefront) => cb(JSON.parse(JSON.stringify(sf))) };
+        server.sfListeners.add(entry);
+        void server.whenOnline().then(() => entry.f(server.sf(id)));
+        return () => server.sfListeners.delete(entry);
       },
       async commit(batch: InflightBatch) {
         await server.whenOnline();
         if (server.receipts.has(batch.batchId)) throw Object.assign(new Error("receipt exists"), { code: "permission-denied" });
+        if (server.refuse && batch.ops.some((op) => server.refuse!(op, who))) throw Object.assign(new Error("rules"), { code: "permission-denied" });
         const ts = ++server.clock;
         const changed: RemoteDoc[] = [];
         for (const op of batch.ops) {
           const id = String(op.data?.id ?? op.id);
           const k = `${op.entity}/${id}`;
+          const cur = server.docs.get(k);
           let row: Row | null;
-          if (op.action === "delete") row = null;
-          else if (op.inc && !op.force) {
-            const cur = server.docs.get(k)?.row ?? {};
-            row = { ...cur, ...op.data, id };
+          let keep: Row | undefined;
+          if (op.action === "delete") {
+            row = null;
+            keep = { ...(op.data?.shopId ? { shopId: op.data.shopId } : {}), ...(op.data?.by ? { by: op.data.by } : {}) };
+          } else if ((op.inc || op.merge) && !op.force) {
+            if (op.merge && !cur?.row && cur) { // a partial write on a tombstone leaves it deleted
+              server.docs.set(k, { ...cur, ts });
+              changed.push({ entity: op.entity, id, row: null, ts });
+              continue;
+            }
+            const base = cur?.row ?? {};
+            row = { ...base, ...op.data, id };
             for (const f of COUNTERS[op.entity] ?? []) {
-              const d = op.inc[f];
+              const d = op.inc?.[f];
               if (d === undefined) continue;
-              row[f] = d === 0 ? (cur[f] ?? 0) : Math.round((Number(cur[f] ?? 0) + d) * 1e6) / 1e6;
+              row[f] = d === 0 ? (base[f] ?? 0) : r6(Number(base[f] ?? 0) + d);
             }
           } else row = { ...op.data, id };
-          server.docs.set(k, { row, ts });
+          server.docs.set(k, { row, ts, keep });
           server.writes++;
           changed.push({ entity: op.entity, id, row: row ? { ...row } : null, ts });
         }
@@ -117,21 +151,21 @@ export class FakeServer {
         server.root = { ...info };
         return true;
       },
-      async writeStorefront(patch: StorefrontPatch) {
+      async writeStorefront(id, patch: StorefrontPatch) {
         await server.whenOnline();
-        const sf = server.storefront;
+        const sf = server.sf(id);
         if (patch.shop) sf.shop = patch.shop;
         for (const [k, v] of Object.entries(patch.items)) { if (v) sf.items[k] = v; else delete sf.items[k]; }
         for (const [k, v] of Object.entries(patch.categories)) { if (v) sf.categories[k] = v; else delete sf.categories[k]; }
         server.writes++;
-        for (const f of server.sfListeners) f(sf);
+        for (const l of server.sfListeners) if (l.id === id) l.f(sf);
       },
     };
   }
 
   private broadcast(changed: RemoteDoc[]) {
     for (const l of this.listeners) {
-      const docs = changed.filter((d) => d.entity === l.entity);
+      const docs = changed.filter((d) => d.entity === l.entity && this.visible(l, `${d.entity}/${d.id}`));
       if (!docs.length) continue;
       this.reads += docs.length;
       queueMicrotask(() => { if (this.listeners.has(l)) l.cb(docs.map((d) => ({ ...d, row: d.row ? { ...d.row } : null })), false); });

@@ -1,5 +1,4 @@
-import type { Snapshot } from "@/lib/types";
-import type { Perms } from "@/db/schema";
+import type { Lists, Shop } from "@/lib/types";
 
 /* Deterministic PRNG so every device/preview gets the exact same demo shop. */
 function mulberry32(a: number) {
@@ -26,15 +25,8 @@ const daysAgo = (n: number, hour = 10, minute = 0) => {
   return d;
 };
 
-const OWNER_PERMS: Perms = {
-  seeCost: true, seeProfit: true, canDiscount: true, canDelete: true, canRefund: true,
-  canManageStock: true, canManageDebt: true,
-};
-const MANAGER_PERMS: Perms = { ...OWNER_PERMS, canDelete: false };
-const CASHIER_PERMS: Perms = {
-  seeCost: false, seeProfit: false, canDiscount: true, canDelete: false, canRefund: true,
-  canManageStock: false, canManageDebt: false,
-};
+import { CASHIER_PERMS, MANAGER_PERMS, OWNER_PERMS } from "@/lib/seed-perms";
+export { CASHIER_PERMS, MANAGER_PERMS, OWNER_PERMS };
 
 type PSeed = {
   name: string; cat: string; emoji: string; color: string; unit: string; cost: number; sell: number;
@@ -107,7 +99,7 @@ const SUPPLIERS = [
   { name: "مخزن مواد البناء الوفاء", phone: "+212522999000", note: "إسمنت وحديد ودهن" },
 ];
 
-export function buildSeedSnapshot(): Snapshot {
+export function buildSeedSnapshot(): Lists {
   const shopId = "shop-tahiro-demo";
   const createdAt = iso(daysAgo(90, 9));
 
@@ -199,14 +191,14 @@ export function buildSeedSnapshot(): Snapshot {
     updatedAt: createdAt,
   }));
 
-  const sales: Snapshot["sales"] = [];
-  const saleItems: Snapshot["saleItems"] = [];
-  const purchases: Snapshot["purchases"] = [];
-  const purchaseItems: Snapshot["purchaseItems"] = [];
-  const payments: Snapshot["payments"] = [];
-  const expenses: Snapshot["expenses"] = [];
-  const shifts: Snapshot["shifts"] = [];
-  const audit: Snapshot["audit"] = [];
+  const sales: Lists["sales"] = [];
+  const saleItems: Lists["saleItems"] = [];
+  const purchases: Lists["purchases"] = [];
+  const purchaseItems: Lists["purchaseItems"] = [];
+  const payments: Lists["payments"] = [];
+  const expenses: Lists["expenses"] = [];
+  const shifts: Lists["shifts"] = [];
+  const audit: Lists["audit"] = [];
 
   const stockDelta: Record<string, number> = {};
   const custBalance: Record<string, number> = {};
@@ -236,7 +228,7 @@ export function buildSeedSnapshot(): Snapshot {
       const displayQty = factor > 1 ? int(1, 6) : unit === p.baseUnit ? int(4, 25) : int(5, 40);
       const qty = r2(displayQty * factor);
       const price = r2(p.costPrice * factor * between(0.96, 1.04));
-      const total = r2(qty * p.costPrice);
+      const total = r2(displayQty * price); // a line is always quantity × its price
       subtotal += total;
       stockDelta[p.id] = (stockDelta[p.id] ?? 0) + qty;
       purchaseItems.push({
@@ -391,8 +383,12 @@ export function buildSeedSnapshot(): Snapshot {
     actualCash: null, variance: null, invoices: 0, note: null, updatedAt: now(),
   });
 
-  const shop: Snapshot["shop"] = {
+  const shop: Shop = {
     id: shopId,
+    shopId,
+    publicId: "main",
+    active: true,
+    createdAt,
     name: "متجر طاهيرو النموذجي",
     type: "grocery",
     locale: "ar",
@@ -422,7 +418,7 @@ export function buildSeedSnapshot(): Snapshot {
   );
 
   return {
-    shop, staff, categories,
+    shops: [shop], staff, categories,
     products,
     customers, suppliers, sales, saleItems, purchases, purchaseItems, payments, expenses, shifts, audit,
   };
@@ -433,12 +429,16 @@ export function buildSeedSnapshot(): Snapshot {
  * A real shop with no demo data: the shop record, one owner (PIN 0000, change it
  * in Staff) and a first audit line. Everything else is added from the app.
  */
-export function buildEmptySnapshot(opts: { shopId?: string; name?: string; currency?: string; locale?: string } = {}): Snapshot {
+export function buildEmptySnapshot(opts: { shopId?: string; name?: string; currency?: string; locale?: string } = {}): Lists {
   const shopId = opts.shopId || "shop-main";
   const at = new Date().toISOString();
   return {
-    shop: {
+    shops: [{
       id: shopId,
+      shopId,
+      publicId: "main",
+      active: true,
+      createdAt: at,
       name: opts.name?.trim() || "متجري",
       type: "grocery",
       locale: opts.locale ?? "ar",
@@ -458,7 +458,7 @@ export function buildEmptySnapshot(opts: { shopId?: string; name?: string; curre
       defaultMargin: 15,
       numberingLatin: true,
       updatedAt: at,
-    },
+    }],
     staff: [
       { id: "stf-owner", shopId, name: "المالك", pin: "0000", role: "owner", color: "#0ea5a4", emoji: "👑", active: true, commissionPct: 0, perms: OWNER_PERMS, updatedAt: at },
     ],

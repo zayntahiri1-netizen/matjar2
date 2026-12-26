@@ -1,18 +1,20 @@
 /**
  * Firestore side of the sync engine. Layout:
  *
- *   stores/main                      → store marker (created once, when the shop is first set up)
- *   stores/main/{entity}/{id}        → one document per row (products, sales, customers…)
+ *   stores/main                      → store marker (created once, when the business is first set up)
+ *   stores/main/{entity}/{id}        → one document per row (shops, products, sales, customers…)
  *                                      + _ts (server time of the last write) + _deleted (tombstone)
+ *                                      every row carries shopId; rows created by an account carry `by`
+ *   stores/main/members/{uid}        → worker accounts (written by the owner only, read by rules)
  *   stores/main/_batches/{batchId}   → "this batch was applied" receipts (rules forbid overwriting)
- *   storefront/main                  → public catalogue read by the public store site
+ *   storefront/{publicId}            → public catalogue of one shop (the first shop is "main")
  *
- * Only the owner account(s) listed in firebase/firestore.rules can touch stores/…;
- * storefront/main is readable by anyone.
+ * The owner's devices read everything. A worker's device asks only for what the rules let it
+ * see — its shop's catalogue and the rows it created itself — through `scope`.
  */
 import {
   Timestamp, collection, deleteField, doc, getDocFromServer, increment, onSnapshot, query, runTransaction,
-  serverTimestamp, setDoc, where, writeBatch, type Firestore, type FieldValue,
+  serverTimestamp, setDoc, where, writeBatch, type Firestore, type FieldValue, type QueryConstraint,
 } from "firebase/firestore";
 import type { Entity } from "@/lib/types";
 import { STORE_ID } from "@/lib/firebase";
@@ -20,13 +22,16 @@ import { COUNTERS, type InflightBatch, type RemoteDoc, type Row, type Storefront
 
 export interface Remote {
   listen(entity: Entity, sinceMs: number, onDocs: (docs: RemoteDoc[], fromCache: boolean) => void, onError: (code: string) => void): () => void;
-  listenStorefront(onData: (sf: Storefront) => void, onError: (code: string) => void): () => void;
+  listenStorefront(publicId: string, onData: (sf: Storefront) => void, onError: (code: string) => void): () => void;
   commit(batch: InflightBatch, device: string): Promise<void>;
   batchApplied(batchId: string): Promise<boolean>;
   storeState(): Promise<"exists" | "empty">;
   claimStore(info: Row): Promise<boolean>;
-  writeStorefront(patch: StorefrontPatch): Promise<void>;
+  writeStorefront(publicId: string, patch: StorefrontPatch): Promise<void>;
 }
+
+/** A listener restricted to the documents whose `field` equals `value` (worker devices). */
+export type Scope = { field: string; value: string };
 
 export const errorCode = (e: unknown): string =>
   typeof e === "object" && e && "code" in e ? String((e as { code: unknown }).code) : "unknown";
@@ -40,16 +45,19 @@ function clean(data: Row): Row {
   return out;
 }
 
-export function firestoreRemote(db: Firestore): Remote {
+export function firestoreRemote(db: Firestore, opts: { scope?: (entity: Entity) => Scope | null } = {}): Remote {
   const col = (entity: string) => collection(db, "stores", STORE_ID, entity);
   const root = doc(db, "stores", STORE_ID);
   const marker = (id: string) => doc(db, "stores", STORE_ID, "_batches", id);
-  const storefront = doc(db, "storefront", STORE_ID);
+  const storefront = (publicId: string) => doc(db, "storefront", publicId);
 
   return {
     listen(entity, sinceMs, onDocs, onError) {
       const since = Timestamp.fromMillis(Math.max(0, sinceMs - CURSOR_OVERLAP_MS));
-      const q = query(col(entity), where("_ts", ">", since));
+      const scope = opts.scope?.(entity) ?? null;
+      const constraints: QueryConstraint[] = scope ? [where(scope.field, "==", scope.value)] : [];
+      constraints.push(where("_ts", ">", since));
+      const q = query(col(entity), ...constraints);
       return onSnapshot(
         q,
         { includeMetadataChanges: true },
@@ -72,9 +80,9 @@ export function firestoreRemote(db: Firestore): Remote {
       );
     },
 
-    listenStorefront(onData, onError) {
+    listenStorefront(publicId, onData, onError) {
       return onSnapshot(
-        storefront,
+        storefront(publicId),
         (s) => {
           const d = (s.exists() ? s.data() : {}) as Partial<Storefront>;
           onData({ shop: d.shop, categories: d.categories ?? {}, items: d.items ?? {} });
@@ -89,19 +97,28 @@ export function firestoreRemote(db: Firestore): Remote {
         const id = String(op.data?.id ?? op.id);
         const ref = doc(db, "stores", STORE_ID, op.entity, id);
         if (op.action === "delete") {
-          wb.set(ref, { id, _deleted: true, _ts: serverTimestamp(), updatedAt: op.at });
+          // the tombstone keeps shopId/by so the shop's (or the worker's own) devices still receive it
+          const keep: Row = {};
+          if (typeof op.data?.shopId === "string") keep.shopId = op.data.shopId;
+          if (typeof op.data?.by === "string") keep.by = op.data.by;
+          wb.set(ref, { ...keep, id, _deleted: true, _ts: serverTimestamp(), updatedAt: op.at });
           continue;
         }
         const data = clean(op.data);
         if (op.inc && !op.force) {
           // relative write: counters become increments, every other field is replaced
-          const payload: Record<string, unknown | FieldValue> = { ...data, id, _deleted: false, _ts: serverTimestamp() };
+          const payload: Record<string, unknown | FieldValue> = { ...data, id, _ts: serverTimestamp() };
+          if (!op.merge) payload._deleted = false;
           for (const f of COUNTERS[op.entity] ?? []) {
             const d = op.inc[f];
-            if (d === undefined) continue;
+            if (d === undefined) { if (op.merge) delete payload[f]; continue; }
             if (d === 0) delete payload[f]; // unchanged counter: never overwrite another device's change
             else payload[f] = increment(d);
           }
+          wb.set(ref, payload, { mergeFields: Object.keys(payload) });
+        } else if (op.merge && !op.force) {
+          // partial row without counters: only these fields change
+          const payload = { ...data, id, _ts: serverTimestamp() };
           wb.set(ref, payload, { mergeFields: Object.keys(payload) });
         } else {
           wb.set(ref, { ...data, id, _deleted: false, _ts: serverTimestamp() });
@@ -129,14 +146,14 @@ export function firestoreRemote(db: Firestore): Remote {
       });
     },
 
-    async writeStorefront(patch) {
+    async writeStorefront(publicId, patch) {
       const payload: Record<string, unknown> = { updatedAt: serverTimestamp() };
       if (patch.shop) payload.shop = patch.shop;
       const map = (m: Record<string, unknown | null>) =>
         Object.fromEntries(Object.entries(m).map(([k, v]) => [k, v === null ? deleteField() : v]));
       if (Object.keys(patch.items).length) payload.items = map(patch.items);
       if (Object.keys(patch.categories).length) payload.categories = map(patch.categories);
-      await setDoc(storefront, payload, { merge: true });
+      await setDoc(storefront(publicId), payload, { merge: true });
     },
   };
 }

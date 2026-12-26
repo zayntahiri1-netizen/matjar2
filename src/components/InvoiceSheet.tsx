@@ -1,5 +1,6 @@
 "use client";
 
+import { allocate, round2 } from "@/lib/money";
 import React, { useState } from "react";
 import { useI18n } from "@/lib/i18n";
 import { useStore, DEVICE_ICON } from "@/lib/store";
@@ -14,7 +15,7 @@ import { nativePrint, nativeShare } from "@/lib/native";
  */
 export function InvoiceSheet({ saleId, onClose }: { saleId: string | null; onClose: () => void }) {
   const { t, money, num, date } = useI18n();
-  const { snap, voidSale, recordReturn, notify, currentStaffId } = useStore();
+  const { snap, voidSale, recordReturn, returnable, notify, currentStaffId, session, can } = useStore();
   const [returnMode, setReturnMode] = useState(false);
   const [qtys, setQtys] = useState<Record<string, string>>({});
   const [refund, setRefund] = useState<"cash" | "credit">("cash");
@@ -25,16 +26,21 @@ export function InvoiceSheet({ saleId, onClose }: { saleId: string | null; onClo
   if (!sale) return null;
   const items = snap.saleItems.filter((i) => i.saleId === sale.id);
   const me = snap.staff.find((s) => s.id === currentStaffId) ?? null;
-  const canVoid = me ? me.perms.canDelete || me.role === "owner" : true;
-  const canRefund = me ? me.perms.canRefund || me.role === "owner" : true;
+  const worker = session?.kind === "worker";
+  const canVoid = worker ? can("canDelete") : me ? me.perms.canDelete || me.role === "owner" : true;
+  const canRefund = worker ? can("canRefund") : me ? me.perms.canRefund || me.role === "owner" : true;
+  const seeProfit = worker ? can("seeProfit") : me ? me.perms.seeProfit || me.role === "owner" : true;
   const cost = items.reduce((a, i) => a + i.qty * i.cost, 0);
   const isNegative = sale.status === "return";
 
-  const q = (id: string) => Number(qtys[id] ?? 0);
-  const returnAmount = items.reduce((a, i) => {
-    const back = Math.min(q(i.id), Math.abs(i.displayQty));
-    return a + (back > 0 ? (i.total * back) / Math.abs(i.displayQty) : 0);
-  }, 0);
+  // what the customer paid for each line (after the invoice discount) — the refund follows it
+  const paid = new Map(items.map((i, k) => [i.id, items.every((x) => typeof x.net === "number") ? (i.net as number) : allocate(sale.total, items.map((x) => x.total))[k]]));
+  const left = (id: string) => (isNegative ? 0 : returnable(id));
+  const q = (id: string) => Math.min(Number(qtys[id] ?? 0), left(id));
+  const returnAmount = round2(items.reduce((a, i) => {
+    const back = q(i.id);
+    return a + (back > 0 ? ((paid.get(i.id) ?? i.total) * back) / Math.abs(i.displayQty) : 0);
+  }, 0));
 
   const text = [
     `${snap.shop.name} — ${sale.ref}${isNegative ? ` (${t("ret.items")})` : ""}`,
@@ -51,10 +57,10 @@ export function InvoiceSheet({ saleId, onClose }: { saleId: string | null; onClo
 
   const doReturn = () => {
     const payload = items
-      .map((i) => ({ itemId: i.id, displayQty: Math.min(q(i.id), Math.abs(i.displayQty)) }))
+      .map((i) => ({ itemId: i.id, displayQty: q(i.id) }))
       .filter((x) => x.displayQty > 0);
     if (!payload.length) { notify(t("ret.select"), "warn"); return; }
-    const res = recordReturn(sale.id, payload, reason || t("ret.back"), refund);
+    const res = recordReturn(sale.id, payload, reason || t("ret.back"), sale.customerId ? refund : "cash");
     if (res) { notify(`${t("ret.done")} · ${res.ref}`); onClose(); }
     else notify(t("ret.notAllowed"), "err");
   };
@@ -73,7 +79,7 @@ export function InvoiceSheet({ saleId, onClose }: { saleId: string | null; onClo
         ) : (
           <>
             {canRefund && sale.status !== "void" && !isNegative ? (
-              <Button variant="outline" icon="refresh" onClick={() => { setReturnMode(true); setQtys(Object.fromEntries(items.map((i) => [i.id, String(Math.abs(i.displayQty))]))); }}>
+              <Button variant="outline" icon="refresh" onClick={() => { setReturnMode(true); setQtys(Object.fromEntries(items.map((i) => [i.id, String(left(i.id))]))); }}>
                 {t("ret.title")}
               </Button>
             ) : null}
@@ -81,7 +87,7 @@ export function InvoiceSheet({ saleId, onClose }: { saleId: string | null; onClo
               <Button variant="danger" icon="trash" onClick={() => {
                 const r = prompt(t("common.confirmDelete"), "خطأ في الكمية") ?? "";
                 if (!r) return;
-                voidSale(sale.id, r);
+                if (!voidSale(sale.id, r)) { notify(t("ret.voidHasReturns"), "err"); return; }
                 notify(t("common.delete"), "warn");
                 onClose();
               }}>{t("common.delete")}</Button>
@@ -115,18 +121,20 @@ export function InvoiceSheet({ saleId, onClose }: { saleId: string | null; onClo
                 <div key={i.id} className="flex items-center gap-2 rounded-xl bg-white p-2 dark:bg-ink-900">
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-[12px] font-extrabold">{i.name}</span>
-                    <span className="tnum block text-[10px] font-bold text-ink-400">{money(i.price)} / {unitSymbol(i.unit)} · {t("inv.stock")} +{num(Math.min(q(i.id), Math.abs(i.displayQty)) * i.factor, 3)} {unitSymbol("piece")}</span>
+                    <span className="tnum block text-[10px] font-bold text-ink-400">{money(i.price)} / {unitSymbol(i.unit)} · {t("ret.left")} {num(left(i.id), 3)} · {t("inv.stock")} +{num(q(i.id) * i.factor, 3)}</span>
                   </span>
                   <div className="flex items-center gap-1 rounded-xl border border-ink-200 p-0.5 dark:border-white/10">
                     <button onClick={() => setQtys({ ...qtys, [i.id]: String(Math.max(0, q(i.id) - 1)) })} className="grid size-7 place-items-center rounded-lg hover:bg-rose-50 dark:hover:bg-white/10"><Icon name="minus" size={13} /></button>
-                    <span className="tnum w-10 text-center text-[12px] font-extrabold">{num(Math.min(q(i.id), Math.abs(i.displayQty)), 2)}</span>
-                    <button onClick={() => setQtys({ ...qtys, [i.id]: String(Math.min(Math.abs(i.displayQty), q(i.id) + 1)) })} className="grid size-7 place-items-center rounded-lg hover:bg-mint-500/15"><Icon name="plus" size={13} /></button>
+                    <span className="tnum w-10 text-center text-[12px] font-extrabold">{num(q(i.id), 3)}</span>
+                    <button onClick={() => setQtys({ ...qtys, [i.id]: String(Math.min(left(i.id), q(i.id) + 1)) })} className="grid size-7 place-items-center rounded-lg hover:bg-mint-500/15"><Icon name="plus" size={13} /></button>
                   </div>
                 </div>
               ))}
             </div>
-            <Segmented value={refund} onChange={(v) => setRefund(v)} className="w-full"
-              options={[{ value: "cash", label: t("ret.toCash"), icon: "cash" }, { value: "credit", label: t("ret.toCredit"), icon: "book" }]} />
+            {sale.customerId ? (
+              <Segmented value={refund} onChange={(v) => setRefund(v)} className="w-full"
+                options={[{ value: "cash", label: t("ret.toCash"), icon: "cash" }, { value: "credit", label: t("ret.toCredit"), icon: "book" }]} />
+            ) : null}
             <Field label={t("ret.reason")}>
               <Input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="عيب في المنتج / خطأ في الكمية" />
             </Field>
@@ -173,7 +181,7 @@ export function InvoiceSheet({ saleId, onClose }: { saleId: string | null; onClo
             <Line label={t("pos.cash")} value={money(Math.abs(sale.paidCash))} />
             <Line label={t("pos.card")} value={money(Math.abs(sale.paidCard))} />
             <Line label={t("pos.credit")} value={money(Math.abs(sale.paidCredit))} tone={sale.paidCredit > 0 ? "amber" : undefined} />
-            {me?.perms.seeProfit || me?.role === "owner" ? (
+            {seeProfit ? (
               <Line label={t("rep.grossProfit")} value={money(Math.abs(sale.total - sale.tax) - Math.abs(cost))} tone="mint" bold />
             ) : null}
           </div>

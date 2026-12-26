@@ -1,11 +1,13 @@
 "use client";
 
+import { decimalInput, round2, sum2 } from "@/lib/money";
 import React, { useMemo, useState } from "react";
 import { useI18n } from "@/lib/i18n";
 import { useStore } from "@/lib/store";
 import { Badge, Button, Field, Icon, Input, Modal, cx } from "./ui";
 import { capital, kpis, productStats, rangeFor, staffStats } from "@/lib/metrics";
 import { unitSymbol } from "@/lib/units";
+import { printNow } from "@/lib/print";
 
 /**
  * End-of-day "Z" report — the printable daily closing every retail counter needs:
@@ -38,6 +40,9 @@ export function ZReport({ open, onClose }: { open: boolean; onClose: () => void 
       refunds: Math.abs(returns.reduce((a, s) => a + s.paidCash, 0)),
       collected: payments.filter((p) => p.direction === "in" && p.method !== "outside").reduce((a, p) => a + p.amount, 0),
       paidOut: payments.filter((p) => p.direction === "out" && p.method !== "outside").reduce((a, p) => a + p.amount, 0),
+      // only cash payments move the drawer (bank transfers are counted in the bank)
+      collectedCash: sum2(payments.filter((p) => p.direction === "in" && p.method === "cash").map((p) => p.amount)),
+      paidOutCash: sum2(payments.filter((p) => p.direction === "out" && p.method === "cash").map((p) => p.amount)),
       cashPurchases: purchases.reduce((a, p) => a + p.paidCash, 0),
       bankPurchases: purchases.reduce((a, p) => a + p.paidBank, 0),
       creditPurchases: purchases.reduce((a, p) => a + p.paidCredit, 0),
@@ -49,23 +54,23 @@ export function ZReport({ open, onClose }: { open: boolean; onClose: () => void 
   if (!open || !snap || !data) return null;
 
   const me = snap.staff.find((s) => s.id === currentStaffId) ?? null;
-  const drawerMovement =
-    data.cashSales + data.collected - data.cashPurchases - data.paidOut - data.expCash - data.refunds;
+  const drawerMovement = round2(
+    data.cashSales + data.collectedCash - data.cashPurchases - data.paidOutCash - data.expCash - data.refunds);
   const countedNum = Number(counted || 0);
-  const variance = counted ? countedNum - data.cap.drawer : 0;
+  const variance = counted ? round2(countedNum - data.cap.drawer) : 0;
 
   return (
     <Modal open onClose={onClose} size="md" icon="printer" title={t("z.title")} sub={`${date(new Date().toISOString(), "full")} · ${snap.shop.name}`}
       footer={
         <>
           <Button variant="ghost" onClick={onClose}>{t("common.close")}</Button>
-          <Button icon="printer" onClick={() => window.print()}>{t("z.print")}</Button>
+          <Button icon="printer" onClick={() => printNow()}>{t("z.print")}</Button>
         </>
       }>
       <div className="print-area space-y-3">
         <div className="no-print">
           <Field label={t("z.cashCounted")} hint={`${t("kpi.drawer")}: ${money(data.cap.drawer)}`}>
-            <Input value={counted} inputMode="decimal" onChange={(e) => setCounted(e.target.value.replace(/[^\d.]/g, ""))} className="tnum text-lg font-extrabold" placeholder="0.00" />
+            <Input value={counted} inputMode="decimal" onChange={(e) => setCounted(decimalInput(e.target.value))} className="tnum text-lg font-extrabold" placeholder="0.00" />
           </Field>
           {counted ? (
             <p className={cx("mt-2 rounded-xl px-3 py-2 text-[12px] font-extrabold", Math.abs(variance) < 0.5 ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-300" : variance < 0 ? "bg-rose-50 text-rose-700 dark:bg-rose-500/10 dark:text-rose-300" : "bg-amber-50 text-amber-800 dark:bg-amber-500/10 dark:text-amber-200")}>

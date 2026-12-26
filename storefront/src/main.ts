@@ -24,9 +24,19 @@ const firebaseConfig = {
   appId: "1:36320003091:web:91a4078a18c6083213ebe6",
   measurementId: "G-6CPXCJT97N",
 };
-const STORE_ID = "main";
+/** Which shop: ?s=<id> (each shop of the owner has its own storefront); the first shop is "main". */
+const STORE_ID = (() => {
+  try {
+    const s = new URLSearchParams(location.search).get("s");
+    return s && /^[A-Za-z0-9_-]{1,80}$/.test(s) ? s : "main";
+  } catch {
+    return "main";
+  }
+})();
 
-const LS = { lang: "matjar.lang.v1", cart: "matjar.cart.v1", form: "matjar.form.v1", data: "matjar.catalogue.v1" };
+// each shop keeps its own cart and cached catalogue on the visitor's phone
+const SFX = STORE_ID === "main" ? "" : `.${STORE_ID}`;
+const LS = { lang: "matjar.lang.v1", cart: `matjar.cart.v1${SFX}`, form: "matjar.form.v1", data: `matjar.catalogue.v1${SFX}` };
 const REFRESH_MS = 45_000;
 const read = <T,>(k: string, d: T): T => { try { const v = localStorage.getItem(k); return v ? (JSON.parse(v) as T) : d; } catch { return d; } };
 const write = (k: string, v: unknown) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* private mode */ } };

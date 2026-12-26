@@ -1,16 +1,22 @@
 "use client";
 
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
-import type { CartLine, Entity, Product, SaleTab, Snapshot, SyncOp } from "@/lib/types";
+import type { CartLine, Entity, Lists, Member, Perms, Product, Sale, SaleItem, SaleTab, Session, Shop, Snapshot, Staff, SyncOp } from "@/lib/types";
 import { ENTITIES } from "@/lib/types";
-import { OPEN_CATEGORY_ID, OPEN_CATEGORY_NAME, round2, round3 } from "@/lib/metrics";
+import { OPEN_CATEGORY_NAME, isOpenCategory, openCategoryId, shiftExpectation } from "@/lib/metrics";
+import { cartTotals, isAdHoc, lineBaseQty, splitPayment } from "@/lib/cart";
+import { allocate, round2, round3, round6 } from "@/lib/money";
 import { nextCode } from "@/lib/recall";
 import { useAuth } from "@/lib/auth";
 import { fb } from "@/lib/firebase";
+import {
+  activeShops, catalogGroup, catalogKeyOf, homeShopId, isShareable, mirrorCategory, mirrorProduct, toLists, viewOf,
+} from "@/lib/shops";
 import { emptyJournal, pendingOps, type PendingOp, type SyncJournal } from "@/lib/sync/core";
 import { SyncEngine, type Access, type EngineStatus, type SavedState, type Setup } from "@/lib/sync/engine";
-import { firestoreRemote, type Remote } from "@/lib/sync/remote";
+import { firestoreRemote, type Remote, type Scope } from "@/lib/sync/remote";
 import { idbDel, idbGet, idbSet } from "@/lib/sync/idb";
+import { OWNER_PERMS } from "@/lib/seed-perms";
 
 /* ─────────────────────────── helpers ─────────────────────────── */
 
@@ -18,16 +24,23 @@ export const uid = (p = "id") =>
   `${p}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 
 const LS = {
-  /** journal of changes not yet confirmed by the cloud (synchronous = never lost) */
-  journal: "tahiro.sync.v2",
+  /** journal of changes not yet confirmed by the cloud (synchronous = never lost), one per account */
+  journal: (user: string) => `tahiro.sync.v2.${user}`,
+  /** journal of versions before worker accounts (one account per device) */
+  legacyJournal: "tahiro.sync.v2",
   /** pre-Firebase outbox, migrated into the journal once */
   legacyOutbox: "tahiro.outbox.v1",
   tabs: "tahiro.tabs.v1",
   staff: "tahiro.activeStaff.v1",
   device: "tahiro.device.v1",
+  /** the shop the owner last worked in on this device */
+  shop: "tahiro.shop.v1",
+  /** last known member document of a worker (so he can work offline after a restart) */
+  member: (user: string) => `tahiro.member.v1.${user}`,
 };
-/** IndexedDB key of this device's copy of the shop (+ sync cursors) */
-const IDB_STATE = "state.v2";
+/** IndexedDB key of this device's copy of the data (+ sync cursors), one per account */
+const IDB_STATE = (user: string) => `state.v2.${user}`;
+const IDB_LEGACY = "state.v2";
 
 function readLS<T>(key: string, fallback: T): T {
   try {
@@ -46,15 +59,23 @@ function writeLS(key: string, value: unknown): boolean {
     return false;
   }
 }
+function removeLS(key: string) {
+  try { localStorage.removeItem(key); } catch { /* ignore */ }
+}
 
-function readJournal(): SyncJournal {
-  const j = readLS<SyncJournal | null>(LS.journal, null);
+/** The account's journal; the one-account journal of earlier versions is taken over by the owner who made it. */
+function readJournal(user: string, legacyOwner: string | null): SyncJournal {
+  const j = readLS<SyncJournal | null>(LS.journal(user), null);
   if (j && j.v === 2) return j;
-  // migrate an outbox written by the previous (server) version: every op is sent as an absolute row
-  const legacy = readLS<SyncOp[]>(LS.legacyOutbox, []);
-  const out = emptyJournal();
-  for (const op of legacy) out.outbox.push({ ...op, seq: ++out.seq } as PendingOp);
-  return out;
+  if (legacyOwner === user) {
+    const old = readLS<SyncJournal | null>(LS.legacyJournal, null);
+    if (old && old.v === 2) return old;
+    const legacy = readLS<SyncOp[]>(LS.legacyOutbox, []);
+    const out = emptyJournal();
+    for (const op of legacy) out.outbox.push({ ...op, seq: ++out.seq } as PendingOp);
+    return out;
+  }
+  return emptyJournal();
 }
 
 export function detectDevice(): string {
@@ -72,7 +93,61 @@ export const DEVICE_ICON: Record<string, string> = {
 
 export type SyncStatus = "booting" | "online" | "offline" | "syncing";
 
-const EMPTY_SNAP: Snapshot | null = null;
+type Row = Record<string, unknown>;
+
+/** Rows a worker only ever sees when he created them himself. */
+const OWN_ROWS: Entity[] = ["sales", "saleItems", "purchases", "purchaseItems", "payments", "expenses", "shifts", "audit"];
+
+/** What a worker's device asks the cloud for (the rules refuse anything wider). */
+export function workerScope(member: Pick<Member, "uid" | "shopId">) {
+  return (entity: Entity): Scope =>
+    entity === "staff" ? { field: "uid", value: member.uid }
+      : OWN_ROWS.includes(entity) ? { field: "by", value: member.uid }
+        : { field: "shopId", value: member.shopId };
+}
+
+/** Upserts rows (by id) into one list: changed rows stay in place, new rows go first. */
+function putRows<K extends keyof Lists>(L: Lists, key: K, rows: Lists[K][number][]): Lists {
+  if (!rows.length) return L;
+  const byId = new Map(rows.map((r) => [(r as { id: string }).id, r]));
+  const list = L[key] as Lists[K][number][];
+  const kept = list.map((r) => {
+    const id = (r as { id: string }).id;
+    const n = byId.get(id);
+    if (n) byId.delete(id);
+    return n ?? r;
+  });
+  return { ...L, [key]: [...byId.values(), ...kept] } as Lists;
+}
+function dropRows<K extends keyof Lists>(L: Lists, key: K, ids: Set<string>): Lists {
+  return { ...L, [key]: (L[key] as { id: string }[]).filter((r) => !ids.has(r.id)) } as Lists;
+}
+
+/** Keeps only the given fields (a partial op: the rest of the cloud document is not touched). */
+const pick = (row: object, fields: string[]): Row => {
+  const out: Row = {};
+  for (const f of fields) if (f in row) out[f] = (row as Row)[f];
+  return out;
+};
+
+/** Short tag that keeps invoice numbers of different workers apart (INV-ALI-0007). */
+function refTag(session: Session | null): string {
+  if (!session || session.kind === "owner") return "";
+  const raw = (session.member.username || session.member.name || session.uid).normalize("NFKD").replace(/[^A-Za-z0-9]/g, "").toUpperCase();
+  return (raw || session.uid.replace(/[^A-Za-z0-9]/g, "").toUpperCase()).slice(0, 6);
+}
+
+/** Next invoice number: one more than the highest already used with this tag (gaps after deletions never repeat a number). */
+export function nextRef(prefix: string, refs: string[], tag: string, pad = 5): string {
+  const re = tag ? new RegExp(`^${prefix}-${tag}-(\\d+)$`) : new RegExp(`^${prefix}-(\\d+)$`);
+  let max = 0;
+  for (const r of refs) {
+    const m = re.exec(r);
+    if (m) max = Math.max(max, Number(m[1]));
+  }
+  const n = String(max + 1).padStart(tag ? 4 : pad, "0");
+  return tag ? `${prefix}-${tag}-${n}` : `${prefix}-${n}`;
+}
 
 /* ─────────────────────────── domain payloads ─────────────────────────── */
 
@@ -83,12 +158,16 @@ export type SaleInput = {
   customerId: string | null;
   customerName: string | null;
   note?: string;
-  tax: number;
-  paidCash: number;
-  paidCard: number;
-  paidCredit: number;
+  /** cash the customer handed over (may be more than the invoice: the rest is change) */
+  received: number;
+  /** paid by card / bank transfer */
+  card: number;
+  /** with a customer: cash above the invoice pays down his old debt instead of being change */
+  excessToDebt?: boolean;
   tabLabel?: string;
 };
+
+export type SaleResult = { saleId: string; ref: string; total: number; sale: Sale; items: SaleItem[]; change: number; toDebt: number };
 
 export type PurchaseInput = {
   lines: CartLine[];
@@ -98,11 +177,46 @@ export type PurchaseInput = {
   note?: string;
   paidCash: number;
   paidBank: number;
-  paidCredit: number;
+  /** the supplier's own invoice number and date (typed or read from the photo) */
+  supplierRef?: string | null;
+  invoiceDate?: string | null;
+};
+
+export type PurchaseResult = { purchaseId: string; ref: string; total: number; credit: number; excess: number };
+
+export type ShopInput = { name: string; type?: string; currency?: string; catalogOf?: string | null };
+
+export type WorkerInput = {
+  /** existing staff row when editing */
+  staffId?: string;
+  name: string;
+  username: string;
+  /** required for a new worker; for an existing one only with `currentPassword` (password change) */
+  password?: string;
+  currentPassword?: string;
+  shopId: string;
+  role: "manager" | "cashier";
+  perms: Perms;
+  commissionPct: number;
+  color?: string;
+  emoji?: string | null;
+  active: boolean;
 };
 
 export type StoreApi = {
+  /** the current shop, as every screen sees it */
   snap: Snapshot | null;
+  /** every shop (owner devices): for totals across shops */
+  lists: Lists | null;
+  shops: Shop[];
+  shopId: string | null;
+  setShopId: (id: string) => void;
+  addShop: (s: ShopInput) => string | null;
+  /** who is signed in on this device */
+  session: Session | null;
+  isOwner: boolean;
+  /** permission of the signed-in worker (the owner can do everything) */
+  can: (p: keyof Perms) => boolean;
   status: SyncStatus;
   pending: SyncOp[];
   lastSync: string | null;
@@ -123,8 +237,8 @@ export type StoreApi = {
   setCurrentStaff: (id: string | null) => void;
   upsert: (entity: Entity, data: Record<string, unknown>, auditSummary?: string) => void;
   remove: (entity: Entity, id: string, auditSummary?: string) => void;
-  recordSale: (input: SaleInput) => { saleId: string; ref: string; total: number } | null;
-  recordPurchase: (input: PurchaseInput) => { purchaseId: string; ref: string; total: number } | null;
+  recordSale: (input: SaleInput) => SaleResult | null;
+  recordPurchase: (input: PurchaseInput) => PurchaseResult | null;
   recordPayment: (p: {
     partyType: "customer" | "supplier"; partyId: string; amount: number;
     method: "cash" | "bank" | "outside"; note?: string;
@@ -135,57 +249,125 @@ export type StoreApi = {
   openProduct: (input: { name?: string; unit?: string; sellPrice?: number; costPrice?: number; kind?: "sale" | "purchase" }) => Product | null;
   openShift: (p: { staffId: string; openingCash: number }) => void;
   closeShift: (p: { shiftId: string; actualCash: number; note?: string }) => void;
-  voidSale: (saleId: string, reason: string) => void;
+  /** false when the invoice already has returns (void them first) */
+  voidSale: (saleId: string, reason: string) => boolean;
   recordReturn: (
     saleId: string,
     items: { itemId: string; displayQty: number }[],
     reason: string,
     refund: "cash" | "credit",
   ) => { saleId: string; ref: string; total: number } | null;
+  /** quantity of a sold line not yet returned */
+  returnable: (itemId: string) => number;
   syncNow: () => Promise<void>;
   resetDemo: () => Promise<void>;
-  /** wipes the shop (every device) and starts again with an empty shop */
+  /** wipes every shop's data (every device) and keeps the shops and staff */
   resetEmpty: () => Promise<void>;
-  replaceSnapshot: (s: Snapshot) => void;
+  replaceSnapshot: (s: Lists) => void;
   toast: { msg: string; tone: "ok" | "warn" | "err" } | null;
   notify: (msg: string, tone?: "ok" | "warn" | "err") => void;
   /* ── cloud account (Firebase) ── */
-  /** "denied" = the signed-in account is not one of the shop's owner accounts */
+  /** "denied" = the signed-in account has no access (not an owner, or a worker who was stopped) */
   access: Access;
   /** "choose" = the cloud store is still empty: start empty or with the demo shop */
   setup: Setup;
   startStore: (mode: "demo" | "empty", opts?: { name?: string; currency?: string; locale?: string }) => Promise<void>;
-  /** signs this device out and removes its local copy (asks first when changes are unsent) */
-  signOut: () => Promise<boolean>;
-  account: { email: string | null } | null;
+  /** Sends what is pending (when online), then signs this device out. With changes still unsent
+   *  it stops and reports them unless `force`: they then stay saved on this device for this account
+   *  and are sent at its next sign-in here. */
+  signOut: (opts?: { force?: boolean }) => Promise<{ signedOut: boolean; unsent: number }>;
+  account: { email: string | null; username: string | null } | null;
+  /** worker account state on a worker device */
+  memberState: "none" | "loading" | "ok" | "missing" | "inactive";
+  /** owner: create or change a worker account (needs internet) */
+  saveWorker: (w: WorkerInput) => Promise<{ ok: true } | { ok: false; error: string }>;
 };
 
 const Ctx = createContext<StoreApi | null>(null);
 
-export function StoreProvider({ children, remote: remoteFactory }: { children: React.ReactNode; remote?: () => Remote }) {
+type MemberSource = (uid: string, onData: (m: Member | null) => void, onError: (code: string) => void) => () => void;
+
+export function StoreProvider({ children, remote: remoteFactory, memberSource }: {
+  children: React.ReactNode;
+  /** tests: an in-memory server instead of Firestore */
+  remote?: (scope?: (entity: Entity) => Scope | null) => Remote;
+  /** tests: worker member documents */
+  memberSource?: MemberSource;
+}) {
   const auth = useAuth();
-  const [snap, setSnap] = useState<Snapshot | null>(EMPTY_SNAP);
+  const [lists, setLists] = useState<Lists | null>(null);
   const [engineStatus, setEngineStatus] = useState<EngineStatus | null>(null);
   const [pending, setPending] = useState<SyncOp[]>([]);
   const [online, setOnline] = useState(true);
   const [device, setDeviceState] = useState("desktop");
   const [tabs, setTabs] = useState<SaleTab[]>([]);
   const [activeTabId, setActiveTabId] = useState<string>("");
-  const [currentStaffId, setCurrentStaffId] = useState<string | null>(null);
+  const [pickedStaffId, setPickedStaffId] = useState<string | null>(null);
   const [toast, setToast] = useState<StoreApi["toast"]>(null);
+  const [chosenShop, setChosenShop] = useState<string | null>(null);
+  const [member, setMember] = useState<{ uid: string; m: Member | null; loaded: boolean } | null>(null);
 
-  /** latest snapshot for synchronous reads inside mutations (kept in step by the engine's onSnapshot) */
-  const snapRef = useRef<Snapshot | null>(null);
+  /** latest data for synchronous reads inside mutations (kept in step by the engine's onSnapshot) */
+  const listsRef = useRef<Lists | null>(null);
   const deviceRef = useRef("desktop");
   useEffect(() => { deviceRef.current = device; }, [device]);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const readyHook = useRef<() => void>(() => undefined);
+  const refusedHook = useRef<(n: number) => void>(() => undefined);
+  const sessionRef = useRef<Session | null>(null);
 
   const notify = useCallback((msg: string, tone: "ok" | "warn" | "err" = "ok") => {
     setToast({ msg, tone });
     if (toastTimer.current) clearTimeout(toastTimer.current);
     toastTimer.current = setTimeout(() => setToast(null), 2600);
   }, []);
+
+  /* ── who is signed in ── */
+  const user = auth.user;
+  const workerUid = user?.worker ? user.uid : null;
+
+  // a worker's member document: cached copy first (offline start), then the live one
+  useEffect(() => {
+    if (!workerUid) return;
+    let alive = true;
+    const cached = readLS<Member | null>(LS.member(workerUid), null);
+    queueMicrotask(() => { if (alive) setMember({ uid: workerUid, m: cached, loaded: Boolean(cached) }); });
+    const source: MemberSource = memberSource ?? ((u, ok, err) => {
+      let off: () => void = () => undefined;
+      let stopped = false;
+      void import("@/lib/workers").then((w) => { if (!stopped) off = w.listenMember(u, ok, err); });
+      return () => { stopped = true; off(); };
+    });
+    const off = source(
+      workerUid,
+      (m) => {
+        if (!alive) return;
+        if (m) writeLS(LS.member(workerUid), m); else removeLS(LS.member(workerUid));
+        setMember({ uid: workerUid, m, loaded: true });
+      },
+      (code) => {
+        if (!alive) return;
+        // no access to his own member document = the owner removed the account
+        if (code === "permission-denied") { removeLS(LS.member(workerUid)); setMember({ uid: workerUid, m: null, loaded: true }); }
+      },
+    );
+    return () => { alive = false; off(); };
+  }, [workerUid, memberSource]);
+
+  const memberNow = member && member.uid === workerUid ? member : null;
+  const session: Session | null = useMemo(() => {
+    if (!user) return null;
+    if (!user.worker) return user.verified ? { kind: "owner", uid: user.uid, email: user.email } : null;
+    const m = memberNow?.m;
+    return m && m.active && m.uid === user.uid ? { kind: "worker", uid: user.uid, member: m } : null;
+  }, [user, memberNow]);
+  useEffect(() => { sessionRef.current = session; }, [session]);
+  const memberState: StoreApi["memberState"] = !user?.worker ? "none" : !memberNow || !memberNow.loaded ? "loading" : !memberNow.m ? "missing" : !memberNow.m.active ? "inactive" : "ok";
+
+  /** shop shown on this device: a worker's own shop, or the one the owner picked */
+  const shopId = session?.kind === "worker" ? session.member.shopId : chosenShop;
+  const shopIdRef = useRef<string | null>(shopId);
+  useEffect(() => { shopIdRef.current = shopId; }, [shopId]);
 
   /* ── the sync engine (one per app; survives re-renders) ── */
   const [engine] = useState(
@@ -194,36 +376,44 @@ export function StoreProvider({ children, remote: remoteFactory }: { children: R
       new SyncEngine(
       {
         onSnapshot: (s) => {
-          // pages expect a complete shop: wait until its record has arrived
-          const usable = s && s.shop && s.shop.id ? s : null;
-          snapRef.current = usable;
-          setSnap(usable);
+          // screens expect at least one shop: wait until its record has arrived
+          const usable = s && s.shops.length ? s : null;
+          listsRef.current = usable;
+          setLists(usable);
         },
         onJournal: (j) => setPending(pendingOps(j)),
         onStatus: (s) => setEngineStatus(s),
         saveJournal: (j) => {
-          if (!writeLS(LS.journal, j)) console.warn("[sync] journal could not be saved (storage full?)");
+          const who = sessionRef.current?.uid;
+          if (who && !writeLS(LS.journal(who), j)) console.warn("[sync] journal could not be saved (storage full?)");
         },
-        saveState: (s: SavedState) => idbSet(IDB_STATE, s),
+        saveState: (s: SavedState) => idbSet(IDB_STATE(s.uid), s),
         onReady: () => readyHook.current(),
+        onRefused: (ops) => refusedHook.current(ops.length),
       },
       {
         device: () => deviceRef.current,
         newBatchId: () => uid("bat"),
         online: () => typeof navigator === "undefined" || navigator.onLine !== false,
+        // workers may not write the public storefront
+        get storefront() { return sessionRef.current?.kind !== "worker"; },
+        // a worker's change outside his permissions is dropped alone instead of blocking his sales
+        get isolate() { return sessionRef.current?.kind === "worker"; },
       },
     ),
   );
 
+  const snap = useMemo(() => (lists ? viewOf(lists, shopId) : null), [lists, shopId]);
+
   /** Local mutation → screen now, cloud as soon as possible. */
-  const persistSnap = useCallback((next: Snapshot) => {
-    snapRef.current = next;
+  const persist = useCallback((next: Lists) => {
+    listsRef.current = next;
     engine.setLocal(next);
   }, [engine]);
 
   const queue = useCallback((op: SyncOp) => engine.queue(op), [engine]);
 
-  /* ── boot: device, tabs, cashier ── */
+  /* ── boot: device, tabs, cashier, shop ── */
   useEffect(() => {
     setDeviceState(detectDevice());
     const cachedTabs = readLS<SaleTab[]>(LS.tabs, []);
@@ -235,7 +425,8 @@ export function StoreProvider({ children, remote: remoteFactory }: { children: R
       setTabs([first]);
       setActiveTabId(first.id);
     }
-    setCurrentStaffId(readLS<string | null>(LS.staff, null));
+    setPickedStaffId(readLS<string | null>(LS.staff, null));
+    setChosenShop(readLS<string | null>(LS.shop, null));
     setOnline(navigator.onLine !== false);
 
     const onOnline = () => { setOnline(true); engine.setOnline(true); };
@@ -258,131 +449,219 @@ export function StoreProvider({ children, remote: remoteFactory }: { children: R
     };
   }, [engine]);
 
-  /* ── signed in (e-mail confirmed) → local copy first (works offline), then the live cloud ── */
-  const userId = auth.user?.verified ? auth.user.uid : null;
+  /* ── signed in (owner with a confirmed e-mail, or an active worker) → local copy first, then the cloud ── */
+  const sessionKey = session ? (session.kind === "owner" ? `owner:${session.uid}` : `worker:${session.uid}:${session.member.shopId}`) : null;
   useEffect(() => {
     if (!auth.ready) return;
-    if (!userId) {
+    const s = sessionRef.current;
+    if (!s || !sessionKey) {
       engine.detach();
       return;
     }
     let alive = true;
     (async () => {
-      const saved = await idbGet<SavedState>(IDB_STATE);
+      const scope = s.kind === "owner" ? "owner" : `shop:${s.member.shopId}`;
+      const saved = await idbGet<SavedState>(IDB_STATE(s.uid));
+      // earlier versions kept one journal per device: the owner signed in now takes it over
+      const legacyOwner = s.kind === "owner" && !readLS(LS.journal(s.uid), null) ? s.uid : null;
       if (!alive) return;
-      engine.loadLocal(userId, saved, readJournal());
-      await engine.attach(remoteFactory ? remoteFactory() : firestoreRemote(fb().db));
+      const journal = readJournal(s.uid, legacyOwner);
+      if (legacyOwner) {
+        if (journal.outbox.length || journal.inflight.length) writeLS(LS.journal(s.uid), journal);
+        removeLS(LS.legacyJournal);
+        removeLS(LS.legacyOutbox);
+        void idbDel(IDB_LEGACY);
+      }
+      engine.loadLocal(s.uid, saved, journal, scope);
+      const scopeFn = s.kind === "worker" ? workerScope(s.member) : undefined;
+      await engine.attach(remoteFactory ? remoteFactory(scopeFn) : firestoreRemote(fb().db, { scope: scopeFn }));
     })();
     return () => {
       alive = false;
       engine.detach();
     };
-  }, [auth.ready, userId, engine, remoteFactory]);
+  }, [auth.ready, sessionKey, engine, remoteFactory]);
+
+  /* ── the staff member working on this device ── */
+  const currentStaffId = session?.kind === "worker" ? session.member.staffId : pickedStaffId;
+
+  /** Everything a mutation needs, read synchronously. */
+  const ctx = useCallback(() => {
+    const L = listsRef.current;
+    if (!L) return null;
+    const v = viewOf(L, shopIdRef.current);
+    if (!v) return null;
+    const s = sessionRef.current;
+    const staffId = s?.kind === "worker" ? s.member.staffId : pickedStaffId;
+    const st: Staff | null = v.staff.find((x) => x.id === staffId)
+      ?? (s?.kind === "worker"
+        ? ({ id: s.member.staffId, name: s.member.name, role: s.member.role } as Staff)
+        : v.staff.find((x) => x.role === "owner") ?? v.staff[0] ?? null);
+    return { L, v, shop: v.shop, by: s?.uid ?? null, st, tag: refTag(s), at: new Date().toISOString(), worker: s?.kind === "worker" };
+  }, [pickedStaffId]);
 
   const auditRow = useCallback(
     (action: string, entity: string, entityId: string | null, summary: string) => {
-      const s = snapRef.current;
-      if (!s) return;
-      const st = s.staff.find((x) => x.id === currentStaffId) ?? null;
+      const c = ctx();
+      if (!c) return;
       const row = {
-        id: uid("aud"), shopId: s.shop.id, staffId: st?.id ?? null, staffName: st?.name ?? "—",
-        action, entity, entityId, summary, device, at: new Date().toISOString(),
+        id: uid("aud"), shopId: c.shop.id, staffId: c.st?.id ?? null, staffName: c.st?.name ?? "—",
+        action, entity, entityId, summary, device, at: c.at, by: c.by,
       };
+      persist(putRows(listsRef.current!, "audit", [row]));
       queue({ id: row.id, entity: "audit", action: "upsert", data: row, at: row.at, device });
     },
-    [currentStaffId, device, queue],
+    [ctx, device, persist, queue],
   );
+
+  /** Copies of a product/category edit for the other shops of a shared catalogue (owner devices). */
+  const mirrorOps = useCallback((L: Lists, entity: "products" | "categories", row: Row, at: string): { next: Lists; ops: SyncOp[] } => {
+    const ops: SyncOp[] = [];
+    if (sessionRef.current?.kind !== "owner") return { next: L, ops };
+    const shopOfRow = String(row.shopId ?? "");
+    const group = catalogGroup(L, shopOfRow).filter((id) => id !== shopOfRow);
+    if (!group.length) return { next: L, ops };
+    let next = L;
+    if (entity === "categories") {
+      if (isOpenCategory(String(row.id))) return { next: L, ops };
+      const key = catalogKeyOf(row as { id: string; catalogKey?: string | null });
+      for (const peerShop of group) {
+        const peer = next.categories.find((c) => c.shopId === peerShop && catalogKeyOf(c) === key);
+        const copy = mirrorCategory(row as unknown as Lists["categories"][number], peer, peerShop, () => uid("cat"), at);
+        next = putRows(next, "categories", [copy]);
+        ops.push({ id: copy.id, entity: "categories", action: "upsert", data: copy as unknown as Row, at, device: deviceRef.current });
+      }
+      return { next, ops };
+    }
+    const p = row as unknown as Product;
+    if (!isShareable(p)) return { next: L, ops };
+    const key = catalogKeyOf(p);
+    const srcCat = p.categoryId ? next.categories.find((c) => c.id === p.categoryId) : undefined;
+    for (const peerShop of group) {
+      let categoryId: string | null = null;
+      if (srcCat) {
+        const ck = catalogKeyOf(srcCat);
+        let peerCat = next.categories.find((c) => c.shopId === peerShop && catalogKeyOf(c) === ck);
+        if (!peerCat) {
+          peerCat = mirrorCategory(srcCat, undefined, peerShop, () => uid("cat"), at);
+          next = putRows(next, "categories", [peerCat]);
+          ops.push({ id: peerCat.id, entity: "categories", action: "upsert", data: peerCat as unknown as Row, at, device: deviceRef.current });
+        }
+        categoryId = peerCat.id;
+      }
+      const peer = next.products.find((x) => x.shopId === peerShop && catalogKeyOf(x) === key);
+      const copy = mirrorProduct(p, peer, peerShop, categoryId, () => uid("prd"), at);
+      next = putRows(next, "products", [copy]);
+      ops.push({ id: copy.id, entity: "products", action: "upsert", data: copy as unknown as Row, at, device: deviceRef.current });
+    }
+    return { next, ops };
+  }, []);
 
   /* ── generic entity mutations (optimistic + offline safe) ── */
   const upsert = useCallback(
     (entity: Entity, data: Record<string, unknown>, auditSummary?: string) => {
-      const s = snapRef.current;
-      if (!s) return;
-      const at = new Date().toISOString();
-      const row = { ...data, updatedAt: at, shopId: (data.shopId as string) ?? s.shop.id } as Record<string, unknown>;
-      const listKey = entity as keyof Snapshot;
-      const next: Snapshot = { ...s };
-      let existed = false;
-      if (entity === "shops") {
-        next.shop = { ...s.shop, ...(row as Partial<Snapshot["shop"]>) } as Snapshot["shop"];
-        existed = true;
-      } else {
-        const list = (s[listKey] ?? []) as unknown as Record<string, unknown>[];
-        const idx = list.findIndex((x) => x.id === row.id);
-        existed = idx >= 0;
-        const copy = [...list];
-        if (idx >= 0) copy[idx] = { ...copy[idx], ...row };
-        else copy.unshift(row);
-        (next as unknown as Record<string, unknown>)[listKey] = copy;
+      const c = ctx();
+      if (!c) return;
+      const key = entity as keyof Lists;
+      const list = c.L[key] as unknown as Row[];
+      const prev = list.find((x) => x.id === data.id);
+      const row: Row = { ...(prev ?? {}), ...data, updatedAt: c.at };
+      if (entity === "shops") row.shopId = row.id;
+      else row.shopId = (data.shopId as string) ?? (prev?.shopId as string) ?? c.shop.id;
+      if (!prev && !row.by && c.by) row.by = c.by;
+      if ((entity === "products" || entity === "categories") && !row.catalogKey && catalogGroup(c.L, String(row.shopId)).length > 1) {
+        row.catalogKey = row.id; // first copy of a shared product: its id links the copies
       }
-      persistSnap(next);
-      queue({ id: String(row.id), entity, action: "upsert", data: row, at, device });
-      if (auditSummary) auditRow(existed ? "update" : "create", entity, String(row.id), auditSummary);
+      let next = putRows(c.L, key, [row as never]);
+      let extra: SyncOp[] = [];
+      if (entity === "products" || entity === "categories") {
+        const m = mirrorOps(next, entity, row, c.at);
+        next = m.next;
+        extra = m.ops;
+      }
+      persist(next);
+      queue({ id: String(row.id), entity, action: "upsert", data: row, at: c.at, device });
+      for (const op of extra) queue(op);
+      if (auditSummary) auditRow(prev ? "update" : "create", entity, String(row.id), auditSummary);
     },
-    [persistSnap, queue, auditRow, device],
+    [ctx, persist, queue, auditRow, device, mirrorOps],
   );
 
   const remove = useCallback(
     (entity: Entity, id: string, auditSummary?: string) => {
-      const s = snapRef.current;
-      if (!s) return;
-      const next: Snapshot = { ...s };
-      if (entity === "shops") return;
-      const listKey = entity as keyof Snapshot;
-      const list = (s[listKey] ?? []) as unknown as Record<string, unknown>[];
-      (next as unknown as Record<string, unknown>)[listKey] = list.filter((x) => x.id !== id);
-      persistSnap(next);
-      queue({ id, entity, action: "delete", data: { id }, at: new Date().toISOString(), device });
+      const c = ctx();
+      if (!c || entity === "shops") return;
+      const key = entity as keyof Lists;
+      const row = (c.L[key] as unknown as Row[]).find((x) => x.id === id);
+      if (!row) return;
+      const gone = [row];
+      // a product removed from a shared catalogue leaves every shop of it
+      if ((entity === "products" || entity === "categories") && c.L.shops.length > 1 && sessionRef.current?.kind === "owner") {
+        const group = new Set(catalogGroup(c.L, String(row.shopId ?? c.shop.id)));
+        const ck = catalogKeyOf(row as { id: string; catalogKey?: string | null });
+        for (const r of c.L[key] as unknown as Row[]) {
+          if (r.id !== id && group.has(String(r.shopId)) && r.catalogKey && catalogKeyOf(r as { id: string; catalogKey?: string | null }) === ck) gone.push(r);
+        }
+      }
+      persist(dropRows(c.L, key, new Set(gone.map((r) => String(r.id)))));
+      for (const r of gone) queue({ id: String(r.id), entity, action: "delete", data: { id: r.id, shopId: r.shopId, by: r.by }, at: c.at, device });
       if (auditSummary) auditRow("delete", entity, id, auditSummary);
     },
-    [persistSnap, queue, auditRow, device],
+    [ctx, persist, queue, auditRow, device],
   );
+
+  /** A change of stock / balance only: the cloud document keeps every other field as it is. */
+  const counterOp = useCallback((entity: "products" | "customers" | "suppliers", row: object, fields: string[], at: string): SyncOp => ({
+    id: String((row as Row).id), entity, action: "upsert", merge: true, at, device: deviceRef.current,
+    data: pick(row, ["id", "shopId", ...fields, "updatedAt"]),
+  }), []);
 
   /* ── open amount → real catalogue product (full accounting impact) ── */
   const openProduct = useCallback<StoreApi["openProduct"]>(
     (input) => {
-      const s = snapRef.current;
-      if (!s) return null;
-      const at = new Date().toISOString();
+      const c = ctx();
+      if (!c) return null;
+      const { at, shop } = c;
       const name = (input.name ?? "").trim();
       const unit = input.unit ?? "unit_service";
+      const ops: SyncOp[] = [];
+      let L = c.L;
 
-      // 1) make sure the "open items" category exists
-      let categories = s.categories;
-      let cat = s.categories.find((c) => c.id === OPEN_CATEGORY_ID);
-      if (!cat) {
-        cat = { id: OPEN_CATEGORY_ID, shopId: s.shop.id, name: OPEN_CATEGORY_NAME, emoji: "💵", color: "#f59e0b", updatedAt: at };
-        categories = [...s.categories, cat];
-        queue({ id: cat.id, entity: "categories", action: "upsert", data: cat as unknown as Record<string, unknown>, at, device });
+      // 1) make sure this shop's "open items" category exists
+      const catId = openCategoryId(shop.id, homeShopId(L));
+      if (!L.categories.some((x) => x.id === catId)) {
+        const cat = { id: catId, shopId: shop.id, name: OPEN_CATEGORY_NAME, emoji: "💵", color: "#f59e0b", updatedAt: at, by: c.by };
+        L = putRows(L, "categories", [cat]);
+        ops.push({ id: cat.id, entity: "categories", action: "upsert", data: cat as unknown as Row, at, device });
       }
 
       // 2) reuse an existing open item with the same name, otherwise create it
       const key = name.toLowerCase();
-      const found = s.products.find((p) => p.categoryId === OPEN_CATEGORY_ID && (!key || p.name.toLowerCase() === key));
+      const found = c.v.products.find((p) => isOpenCategory(p.categoryId) && (!key || p.name.toLowerCase() === key));
       const product: Product = found
         ? {
             ...found,
             baseUnit: found.baseUnit || unit,
-            sellPrice: input.sellPrice !== undefined && input.sellPrice > 0 ? round2(input.sellPrice) : found.sellPrice,
-            costPrice: input.costPrice !== undefined && input.costPrice >= 0 ? round2(input.costPrice) : found.costPrice,
+            sellPrice: input.sellPrice !== undefined && input.sellPrice > 0 ? round6(input.sellPrice) : found.sellPrice,
+            costPrice: input.costPrice !== undefined && input.costPrice >= 0 ? round6(input.costPrice) : found.costPrice,
             emoji: found.emoji || "💵",
             updatedAt: at,
           }
         : ({
             id: uid("prd"),
-            shopId: s.shop.id,
+            shopId: shop.id,
             name: name || "صنف حرّ · Open item",
-            code: nextCode(s.products.map((p) => p.code), "product"),
+            code: nextCode(c.v.products.map((p) => p.code), "product"),
             barcode: null,
             sku: `FREE-${Date.now().toString().slice(-5)}`,
-            categoryId: OPEN_CATEGORY_ID,
+            categoryId: catId,
             baseUnit: unit,
             conversions: [],
             stock: 0,
             purchasedQty: 0,
-            costPrice: round2(input.costPrice ?? 0),
-            sellPrice: round2(input.sellPrice ?? 0),
-            wholesalePrice: round2(input.sellPrice ?? 0),
+            costPrice: round6(input.costPrice ?? 0),
+            sellPrice: round6(input.sellPrice ?? 0),
+            wholesalePrice: round6(input.sellPrice ?? 0),
             minStock: 0,
             trackExpiry: false,
             expiryDate: null,
@@ -393,12 +672,18 @@ export function StoreProvider({ children, remote: remoteFactory }: { children: R
             color: "#f59e0b",
             active: true,
             updatedAt: at,
+            by: c.by,
           } as Product);
 
       const exists = Boolean(found);
-      const products = exists ? s.products.map((p) => (p.id === product.id ? product : p)) : [product, ...s.products];
-      persistSnap({ ...s, categories, products });
-      queue({ id: product.id, entity: "products", action: "upsert", data: product as unknown as Record<string, unknown>, at, device });
+      if (exists && sessionRef.current?.kind === "worker" && !(sessionRef.current.member.perms.canManageStock)) {
+        // a worker without catalogue rights reuses the open item as it is (prices are set on the line)
+        return found!;
+      }
+      L = putRows(L, "products", [product]);
+      persist(L);
+      for (const op of ops) queue(op);
+      queue({ id: product.id, entity: "products", action: "upsert", data: product as unknown as Row, at, device });
       auditRow(
         exists ? "update" : "create",
         "products",
@@ -407,284 +692,379 @@ export function StoreProvider({ children, remote: remoteFactory }: { children: R
       );
       return product;
     },
-    [persistSnap, queue, auditRow, device],
+    [ctx, persist, queue, auditRow, device],
   );
 
   /* ── sale ── */
   const recordSale = useCallback(
-    (input: SaleInput) => {
-      const s = snapRef.current;
-      if (!s || !input.lines.length) return null;
-      const at = new Date().toISOString();
-      const st = s.staff.find((x) => x.id === currentStaffId) ?? s.staff[0] ?? null;
-      const subtotal = round2(input.lines.reduce((a, l) => a + l.displayQty * l.price - l.discount, 0));
-      const discount = round2(input.discountIsPct ? (subtotal * input.discount) / 100 : input.discount);
-      const total = round2(subtotal - discount + input.tax);
-      const ref = `INV-${String(s.sales.length + 1).padStart(5, "0")}`;
+    (input: SaleInput): SaleResult | null => {
+      const c = ctx();
+      if (!c || !input.lines.length) return null;
+      const { L, v, shop, at, by, st } = c;
+      const T = cartTotals(input.lines, input.discount, input.discountIsPct, shop.taxEnabled, shop.taxRate);
+      const customer = input.customerId ? v.customers.find((x) => x.id === input.customerId) ?? null : null;
+      const pay = splitPayment(T.total, input.received, input.card, Boolean(input.excessToDebt && customer));
+      if (pay.credit > 0 && !customer) return null; // credit needs a named customer
+      const ref = nextRef("INV", v.sales.map((s) => s.ref), c.tag);
       const saleId = uid("sal");
-      const paidCredit = round2(Math.max(0, total - input.paidCash - input.paidCard));
-      const status = paidCredit > 0 ? (input.paidCash + input.paidCard > 0 ? "partial" : "credit") : "paid";
+      const status = pay.credit > 0 ? (pay.cash + pay.other > 0 ? "partial" : "credit") : "paid";
 
-      const sale = {
-        id: saleId, shopId: s.shop.id, ref, customerId: input.customerId, customerName: input.customerName,
-        staffId: st?.id ?? null, staffName: st?.name ?? null, subtotal, discount, tax: round2(input.tax), total,
-        paidCash: round2(input.paidCash), paidCard: round2(input.paidCard), paidCredit,
-        currency: s.shop.currency, status, note: input.note ?? null, device,
+      const sale: Sale = {
+        id: saleId, shopId: shop.id, ref, customerId: customer?.id ?? null, customerName: customer?.name ?? input.customerName ?? null,
+        staffId: st?.id ?? null, staffName: st?.name ?? null, subtotal: T.subtotal, discount: T.discount, tax: T.tax, total: T.total,
+        paidCash: pay.cash, paidCard: pay.other, paidCredit: pay.credit,
+        currency: shop.currency, status, note: input.note ?? null, device,
         tabLabel: input.tabLabel ?? null, createdAt: at, updatedAt: at,
+        by, tendered: round2(input.received), change: pay.change,
       };
 
-      const items = input.lines.map((l) => ({
-        id: uid("sit"), shopId: s.shop.id, saleId, productId: l.productId, name: l.name,
-        qty: round3(l.displayQty * l.factor), displayQty: round3(l.displayQty), unit: l.unit, factor: l.factor,
-        price: round2(l.price), cost: round2(l.cost), discount: round2(l.discount),
-        total: round2(l.displayQty * l.price - l.discount), variant: l.variant ?? null, serial: l.serial ?? null,
-        updatedAt: at,
+      const items: SaleItem[] = input.lines.map((l, k) => ({
+        id: uid("sit"), shopId: shop.id, saleId, productId: l.productId, name: l.name,
+        qty: lineBaseQty(l), displayQty: round3(l.displayQty), unit: l.unit, factor: l.factor,
+        price: round6(l.price), cost: round6(l.cost), discount: round2(Math.max(0, l.discount || 0)),
+        total: T.lineTotals[k], net: T.lineNets[k], amount: l.amount != null && l.amount > 0 ? round2(l.amount) : null,
+        variant: l.variant ?? null, serial: l.serial ?? null, updatedAt: at, by,
       }));
 
-      const products = s.products.map((p) => {
-        const sold = items.filter((i) => i.productId === p.id).reduce((a, i) => a + i.qty, 0);
-        return sold ? { ...p, stock: round3(p.stock - sold), updatedAt: at } : p;
-      });
-      const customers = input.customerId
-        ? s.customers.map((c) => (c.id === input.customerId ? { ...c, balance: round2(c.balance + paidCredit), updatedAt: at } : c))
-        : s.customers;
+      const sold = new Map<string, number>();
+      for (const it of items) if (!isAdHoc(it.productId)) sold.set(it.productId, (sold.get(it.productId) ?? 0) + it.qty);
+      const products = v.products.filter((p) => sold.has(p.id)).map((p) => ({ ...p, stock: round3(p.stock - (sold.get(p.id) ?? 0)), updatedAt: at }));
+      const cust = customer && (pay.credit > 0 || pay.toDebt > 0)
+        ? { ...customer, balance: round2(customer.balance + pay.credit - pay.toDebt), updatedAt: at }
+        : null;
+      const excessPay = customer && pay.toDebt > 0 ? {
+        id: uid("pay"), shopId: shop.id, partyType: "customer", partyId: customer.id, partyName: customer.name,
+        direction: "in", amount: pay.toDebt, method: "cash", staffId: st?.id ?? null, staffName: st?.name ?? null,
+        note: `فائض دفع ${ref} · خُصم من الدين القديم`, ref, createdAt: at, updatedAt: at, by,
+      } : null;
 
-      const next: Snapshot = { ...s, products, customers, sales: [sale, ...s.sales], saleItems: [...items, ...s.saleItems] };
-      persistSnap(next);
-      queue({ id: saleId, entity: "sales", action: "upsert", data: sale as unknown as Record<string, unknown>, at, device });
-      for (const it of items)
-        queue({ id: it.id, entity: "saleItems", action: "upsert", data: it as unknown as Record<string, unknown>, at, device });
-      for (const p of products.filter((p) => s.products.find((o) => o.id === p.id)?.stock !== p.stock))
-        queue({ id: p.id, entity: "products", action: "upsert", data: p as unknown as Record<string, unknown>, at, device });
-      if (input.customerId) {
-        const c = customers.find((x) => x.id === input.customerId);
-        if (c) queue({ id: c.id, entity: "customers", action: "upsert", data: c as unknown as Record<string, unknown>, at, device });
-      }
-      auditRow("create", "sales", saleId, `فاتورة ${ref} · ${items.length} صنف · إجمالي ${total} ${s.shop.currency} (${status === "paid" ? "كاش" : status === "credit" ? "دين" : "مختلط"})`);
-      return { saleId, ref, total };
+      let next = putRows(L, "sales", [sale]);
+      next = putRows(next, "saleItems", items);
+      next = putRows(next, "products", products);
+      if (cust) next = putRows(next, "customers", [cust]);
+      if (excessPay) next = putRows(next, "payments", [excessPay]);
+      persist(next);
+      queue({ id: saleId, entity: "sales", action: "upsert", data: sale as unknown as Row, at, device });
+      for (const it of items) queue({ id: it.id, entity: "saleItems", action: "upsert", data: it as unknown as Row, at, device });
+      for (const p of products) queue(counterOp("products", p, ["stock"], at));
+      if (cust) queue(counterOp("customers", cust, ["balance"], at));
+      if (excessPay) queue({ id: excessPay.id, entity: "payments", action: "upsert", data: excessPay as unknown as Row, at, device });
+      auditRow("create", "sales", saleId, `فاتورة ${ref} · ${items.length} صنف · إجمالي ${T.total} ${shop.currency} (${status === "paid" ? "كاش" : status === "credit" ? "دين" : "مختلط"})${pay.toDebt > 0 ? ` · فائض ${pay.toDebt} خُصم من الدين` : ""}`);
+      return { saleId, ref, total: T.total, sale, items, change: pay.change, toDebt: pay.toDebt };
     },
-    [currentStaffId, device, persistSnap, queue, auditRow],
+    [ctx, device, persist, queue, auditRow, counterOp],
   );
 
   /* ── purchase ── */
   const recordPurchase = useCallback(
-    (input: PurchaseInput) => {
-      const s = snapRef.current;
-      if (!s || !input.lines.length) return null;
-      const at = new Date().toISOString();
-      const st = s.staff.find((x) => x.id === currentStaffId) ?? s.staff[0] ?? null;
-      const subtotal = round2(input.lines.reduce((a, l) => a + l.displayQty * l.price - l.discount, 0));
-      const total = round2(subtotal - input.discount);
-      const paidCredit = round2(Math.max(0, total - input.paidCash - input.paidBank));
-      const ref = `PUR-${String(s.purchases.length + 1).padStart(4, "0")}`;
+    (input: PurchaseInput): PurchaseResult | null => {
+      const c = ctx();
+      if (!c || !input.lines.length) return null;
+      const { L, v, shop, at, by, st } = c;
+      const T = cartTotals(input.lines, input.discount, false, false, 0);
+      const supplier = input.supplierId ? v.suppliers.find((x) => x.id === input.supplierId) ?? null : null;
+      // the invoice is paid first; what is paid above it pays down the supplier's old debt
+      const cashIn = Math.max(0, round2(input.paidCash));
+      const bankIn = Math.max(0, round2(input.paidBank));
+      const invoiceCash = Math.min(cashIn, T.total);
+      const invoiceBank = Math.min(bankIn, round2(T.total - invoiceCash));
+      const credit = round2(T.total - invoiceCash - invoiceBank);
+      const excessCash = round2(cashIn - invoiceCash);
+      const excessBank = round2(bankIn - invoiceBank);
+      const excess = round2(excessCash + excessBank);
+      if ((excess > 0 || credit > 0) && !supplier) return null; // a debt (or a payment on one) needs the supplier
+      const ref = nextRef("PUR", v.purchases.map((p) => p.ref), c.tag, 4);
       const purchaseId = uid("pur");
       const purchase = {
-        id: purchaseId, shopId: s.shop.id, ref, supplierId: input.supplierId, supplierName: input.supplierName,
-        staffId: st?.id ?? null, staffName: st?.name ?? null, subtotal, discount: round2(input.discount), total,
-        paidCash: round2(input.paidCash), paidBank: round2(input.paidBank), paidCredit,
-        status: paidCredit > 0 ? (input.paidCash + input.paidBank > 0 ? "partial" : "credit") : "paid",
-        note: input.note ?? null, device, createdAt: at, updatedAt: at,
+        id: purchaseId, shopId: shop.id, ref, supplierId: supplier?.id ?? null, supplierName: supplier?.name ?? input.supplierName ?? null,
+        staffId: st?.id ?? null, staffName: st?.name ?? null, subtotal: T.subtotal, discount: T.discount, total: T.total,
+        paidCash: invoiceCash, paidBank: invoiceBank, paidCredit: credit,
+        status: credit > 0 ? (invoiceCash + invoiceBank > 0 ? "partial" : "credit") : "paid",
+        note: input.note ?? null, device, createdAt: at, updatedAt: at, by,
+        supplierRef: input.supplierRef?.trim() || null, invoiceDate: input.invoiceDate || null,
       };
-      const items = input.lines.map((l) => ({
-        id: uid("pit"), shopId: s.shop.id, purchaseId, productId: l.productId, name: l.name,
-        qty: round3(l.displayQty * l.factor), displayQty: round3(l.displayQty), unit: l.unit, factor: l.factor,
-        price: round2(l.price), total: round2(l.displayQty * l.price - l.discount), updatedAt: at,
+      const items = input.lines.map((l, k) => ({
+        id: uid("pit"), shopId: shop.id, purchaseId, productId: l.productId, name: l.name,
+        qty: lineBaseQty(l), displayQty: round3(l.displayQty), unit: l.unit, factor: l.factor,
+        price: round6(l.price), total: T.lineTotals[k], updatedAt: at, by,
       }));
-      const products = s.products.map((p) => {
-        const line = items.find((i) => i.productId === p.id);
-        if (!line) return p;
-        return {
-          ...p,
-          stock: round3(p.stock + line.qty),
-          purchasedQty: round3(p.purchasedQty + line.qty),
-          costPrice: line.factor > 0 ? round2(line.price / line.factor) : p.costPrice,
-          updatedAt: at,
-        };
+      // weighted average cost (CMUP): old stock at its cost + this delivery at what it really cost
+      // (after the invoice discount), per base unit
+      const got = new Map<string, { qty: number; value: number }>();
+      items.forEach((it, k) => {
+        if (isAdHoc(it.productId)) return;
+        const g = got.get(it.productId) ?? { qty: 0, value: 0 };
+        g.qty += it.qty;
+        g.value += T.lineNets[k];
+        got.set(it.productId, g);
       });
-      const suppliers = input.supplierId
-        ? s.suppliers.map((x) => (x.id === input.supplierId ? { ...x, balance: round2(x.balance + paidCredit), updatedAt: at } : x))
-        : s.suppliers;
-      const next: Snapshot = { ...s, products, suppliers, purchases: [purchase, ...s.purchases], purchaseItems: [...items, ...s.purchaseItems] };
-      persistSnap(next);
-      queue({ id: purchaseId, entity: "purchases", action: "upsert", data: purchase as unknown as Record<string, unknown>, at, device });
-      for (const it of items)
-        queue({ id: it.id, entity: "purchaseItems", action: "upsert", data: it as unknown as Record<string, unknown>, at, device });
-      for (const p of products.filter((p) => s.products.find((o) => o.id === p.id)?.stock !== p.stock))
-        queue({ id: p.id, entity: "products", action: "upsert", data: p as unknown as Record<string, unknown>, at, device });
-      if (input.supplierId) {
-        const sup = suppliers.find((x) => x.id === input.supplierId);
-        if (sup) queue({ id: sup.id, entity: "suppliers", action: "upsert", data: sup as unknown as Record<string, unknown>, at, device });
-      }
-      auditRow("create", "purchases", purchaseId, `شراء ${ref} من ${input.supplierName ?? "—"} بقيمة ${total}`);
-      return { purchaseId, ref, total };
+      const products = v.products.filter((p) => got.has(p.id)).map((p) => {
+        const g = got.get(p.id)!;
+        const old = Math.max(0, p.stock);
+        const cost = g.qty > 0
+          ? (old > 0 ? (old * p.costPrice + g.value) / (old + g.qty) : g.value / g.qty)
+          : p.costPrice;
+        return { ...p, stock: round3(p.stock + g.qty), purchasedQty: round3(p.purchasedQty + g.qty), costPrice: round6(cost), updatedAt: at };
+      });
+      const sup = supplier && (credit > 0 || excess > 0)
+        ? { ...supplier, balance: round2(supplier.balance + credit - excess), updatedAt: at }
+        : null;
+      const excessPays = supplier ? ([["cash", excessCash], ["bank", excessBank]] as const).filter(([, a]) => a > 0).map(([method, amount]) => ({
+        id: uid("pay"), shopId: shop.id, partyType: "supplier", partyId: supplier.id, partyName: supplier.name,
+        direction: "out", amount, method, staffId: st?.id ?? null, staffName: st?.name ?? null,
+        note: `فائض دفع ${ref} · خُصم من الدين القديم`, ref, createdAt: at, updatedAt: at, by,
+      })) : [];
+
+      let next = putRows(L, "purchases", [purchase]);
+      next = putRows(next, "purchaseItems", items);
+      next = putRows(next, "products", products);
+      if (sup) next = putRows(next, "suppliers", [sup]);
+      if (excessPays.length) next = putRows(next, "payments", excessPays);
+      persist(next);
+      queue({ id: purchaseId, entity: "purchases", action: "upsert", data: purchase as unknown as Row, at, device });
+      for (const it of items) queue({ id: it.id, entity: "purchaseItems", action: "upsert", data: it as unknown as Row, at, device });
+      for (const p of products) queue(counterOp("products", p, ["stock", "purchasedQty", "costPrice"], at));
+      if (sup) queue(counterOp("suppliers", sup, ["balance"], at));
+      for (const pay of excessPays) queue({ id: pay.id, entity: "payments", action: "upsert", data: pay as unknown as Row, at, device });
+      auditRow("create", "purchases", purchaseId, `شراء ${ref} من ${purchase.supplierName ?? "—"} بقيمة ${T.total}${excess > 0 ? ` · فائض ${excess} خُصم من الدين القديم` : ""}`);
+      return { purchaseId, ref, total: T.total, credit, excess };
     },
-    [currentStaffId, device, persistSnap, queue, auditRow],
+    [ctx, device, persist, queue, auditRow, counterOp],
   );
 
   /* ── payments / expenses / shifts ── */
   const recordPayment = useCallback<StoreApi["recordPayment"]>(
     (p) => {
-      const s = snapRef.current;
-      if (!s) return;
-      const at = new Date().toISOString();
-      const st = s.staff.find((x) => x.id === currentStaffId) ?? null;
-      const party =
-        p.partyType === "customer" ? s.customers.find((c) => c.id === p.partyId) : s.suppliers.find((c) => c.id === p.partyId);
+      const c = ctx();
+      const amount = round2(p.amount);
+      if (!c || !(amount > 0)) return;
+      const { L, v, shop, at, by, st } = c;
+      const party = p.partyType === "customer" ? v.customers.find((x) => x.id === p.partyId) : v.suppliers.find((x) => x.id === p.partyId);
+      if (!party) return;
       const row = {
-        id: uid("pay"), shopId: s.shop.id, partyType: p.partyType, partyId: p.partyId,
-        partyName: party?.name ?? "—", direction: p.partyType === "customer" ? "in" : "out",
-        amount: round2(p.amount), method: p.method, staffId: st?.id ?? null, staffName: st?.name ?? null,
-        note: p.note ?? null, createdAt: at, updatedAt: at,
+        id: uid("pay"), shopId: shop.id, partyType: p.partyType, partyId: p.partyId,
+        partyName: party.name, direction: p.partyType === "customer" ? "in" : "out",
+        amount, method: p.method, staffId: st?.id ?? null, staffName: st?.name ?? null,
+        note: p.note ?? null, createdAt: at, updatedAt: at, by,
       };
-      let next: Snapshot;
-      if (p.partyType === "customer") {
-        next = {
-          ...s,
-          payments: [row, ...s.payments],
-          customers: s.customers.map((c) => (c.id === p.partyId ? { ...c, balance: round2(Math.max(0, c.balance - p.amount)), updatedAt: at } : c)),
-        };
-      } else {
-        next = {
-          ...s,
-          payments: [row, ...s.payments],
-          suppliers: s.suppliers.map((c) => (c.id === p.partyId ? { ...c, balance: round2(Math.max(0, c.balance - p.amount)), updatedAt: at } : c)),
-        };
-      }
-      persistSnap(next);
-      queue({ id: row.id, entity: "payments", action: "upsert", data: row as unknown as Record<string, unknown>, at, device });
-      const changed = p.partyType === "customer" ? next.customers.find((c) => c.id === p.partyId) : next.suppliers.find((c) => c.id === p.partyId);
-      if (changed)
-        queue({ id: changed.id, entity: p.partyType === "customer" ? "customers" : "suppliers", action: "upsert", data: changed as unknown as Record<string, unknown>, at, device });
-      auditRow("create", "payments", row.id, `${p.partyType === "customer" ? "قبض" : "تسديد"} ${row.amount} من/إلى ${row.partyName} (${p.method})`);
+      // more than the debt is kept as an advance (negative balance), never silently lost
+      const changed = { ...party, balance: round2(party.balance - amount), updatedAt: at };
+      let next = putRows(L, "payments", [row]);
+      next = p.partyType === "customer" ? putRows(next, "customers", [changed as Lists["customers"][number]]) : putRows(next, "suppliers", [changed as Lists["suppliers"][number]]);
+      persist(next);
+      queue({ id: row.id, entity: "payments", action: "upsert", data: row as unknown as Row, at, device });
+      queue(counterOp(p.partyType === "customer" ? "customers" : "suppliers", changed, ["balance"], at));
+      auditRow("create", "payments", row.id, `${p.partyType === "customer" ? "قبض" : "تسديد"} ${amount} من/إلى ${row.partyName} (${p.method})`);
     },
-    [currentStaffId, device, persistSnap, queue, auditRow],
+    [ctx, device, persist, queue, auditRow, counterOp],
   );
 
   const recordExpense = useCallback<StoreApi["recordExpense"]>(
     (p) => {
-      const at = new Date().toISOString();
-      const st = snapRef.current?.staff.find((x) => x.id === currentStaffId) ?? null;
+      const c = ctx();
+      const amount = round2(p.amount);
+      if (!c || !(amount > 0)) return;
       const row = {
-        id: uid("exp"), shopId: snapRef.current?.shop.id ?? "", category: p.category, amount: round2(p.amount),
-        method: p.method, staffId: st?.id ?? null, note: p.note ?? null, createdAt: at, updatedAt: at,
+        id: uid("exp"), shopId: c.shop.id, category: p.category, amount,
+        method: p.method, staffId: c.st?.id ?? null, note: p.note ?? null, createdAt: c.at, updatedAt: c.at, by: c.by,
       };
-      upsert("expenses", row as unknown as Record<string, unknown>, `مصروف ${p.category}: ${p.amount}`);
+      upsert("expenses", row as unknown as Row, `مصروف ${p.category}: ${amount}`);
     },
-    [currentStaffId, upsert],
+    [ctx, upsert],
   );
 
   const openShift = useCallback<StoreApi["openShift"]>(
     (p) => {
-      const st = snapRef.current?.staff.find((x) => x.id === p.staffId);
-      const at = new Date().toISOString();
+      const c = ctx();
+      if (!c) return;
+      const st = c.v.staff.find((x) => x.id === p.staffId) ?? (c.st?.id === p.staffId ? c.st : null);
       upsert("shifts", {
-        id: uid("shf"), shopId: snapRef.current?.shop.id ?? "", staffId: p.staffId, staffName: st?.name ?? "—",
-        openedAt: at, closedAt: null, openingCash: p.openingCash, expectedCash: 0, actualCash: null,
-        variance: null, invoices: 0, note: null, updatedAt: at,
-      } as unknown as Record<string, unknown>, `فتح وردية ${st?.name ?? ""} بكاش ${p.openingCash}`);
+        id: uid("shf"), shopId: c.shop.id, staffId: p.staffId, staffName: st?.name ?? "—",
+        openedAt: c.at, closedAt: null, openingCash: round2(p.openingCash), expectedCash: 0, actualCash: null,
+        variance: null, invoices: 0, note: null, updatedAt: c.at, by: c.by,
+      } as unknown as Row, `فتح وردية ${st?.name ?? ""} بكاش ${p.openingCash}`);
     },
-    [upsert],
+    [ctx, upsert],
   );
 
   const closeShift = useCallback<StoreApi["closeShift"]>(
     (p) => {
-      const s = snapRef.current;
-      const sh = s?.shifts.find((x) => x.id === p.shiftId);
-      if (!sh) return;
-      const at = new Date().toISOString();
+      const c = ctx();
+      const sh = c?.v.shifts.find((x) => x.id === p.shiftId);
+      if (!c || !sh) return;
+      // the drawer the shift should hold, counted at the moment it closes
+      const exp = shiftExpectation(c.v, sh.staffId, sh.openedAt, sh.openingCash, c.at);
+      const actual = round2(p.actualCash);
       upsert("shifts", {
-        ...sh, closedAt: at, actualCash: round2(p.actualCash), variance: round2(p.actualCash - sh.expectedCash),
-        note: p.note ?? sh.note, updatedAt: at,
-      } as unknown as Record<string, unknown>, `إغلاق وردية ${sh.staffName}: فرق ${round2(p.actualCash - sh.expectedCash)}`);
+        ...sh, closedAt: c.at, expectedCash: exp.expected, actualCash: actual, variance: round2(actual - exp.expected),
+        invoices: exp.invoices, note: p.note ?? sh.note, updatedAt: c.at,
+      } as unknown as Row, `إغلاق وردية ${sh.staffName}: فرق ${round2(actual - exp.expected)}`);
     },
-    [upsert],
+    [ctx, upsert],
   );
 
   const voidSale = useCallback(
     (saleId: string, reason: string) => {
-      const s = snapRef.current;
-      const sale = s?.sales.find((x) => x.id === saleId);
-      if (!s || !sale) return;
-      const at = new Date().toISOString();
-      const items = s.saleItems.filter((i) => i.saleId === saleId);
-      const products = s.products.map((p) => {
-        const back = items.filter((i) => i.productId === p.id).reduce((a, i) => a + i.qty, 0);
-        return back ? { ...p, stock: round3(p.stock + back), updatedAt: at } : p;
-      });
-      const customers = sale.customerId
-        ? s.customers.map((c) => (c.id === sale.customerId ? { ...c, balance: round2(Math.max(0, c.balance - sale.paidCredit)), updatedAt: at } : c))
-        : s.customers;
-      persistSnap({ ...s, products, customers, sales: s.sales.map((x) => (x.id === saleId ? { ...x, status: "void", note: reason, updatedAt: at } : x)) });
-      queue({ id: saleId, entity: "sales", action: "upsert", data: { ...sale, status: "void", note: reason, updatedAt: at } as unknown as Record<string, unknown>, at, device });
-      for (const p of products) queue({ id: p.id, entity: "products", action: "upsert", data: p as unknown as Record<string, unknown>, at, device });
-      // the customer's debt change must reach the other devices too (it was only changed on this screen)
-      const cust = sale.customerId ? customers.find((c) => c.id === sale.customerId) : null;
-      if (cust) queue({ id: cust.id, entity: "customers", action: "upsert", data: cust as unknown as Record<string, unknown>, at, device });
+      const c = ctx();
+      const sale = c?.v.sales.find((x) => x.id === saleId);
+      if (!c || !sale || sale.status === "void" || sale.status === "return") return false;
+      // its returns already put goods back and money out: voiding on top would count them twice
+      if (c.v.sales.some((x) => x.status === "return" && (x.returnOf === saleId || (!x.returnOf && (x.note ?? "").startsWith(`${sale.ref} ·`))))) return false;
+      const { L, v, at } = c;
+      const items = v.saleItems.filter((i) => i.saleId === saleId);
+      const back = new Map<string, number>();
+      for (const i of items) if (!isAdHoc(i.productId)) back.set(i.productId, (back.get(i.productId) ?? 0) + i.qty);
+      const products = v.products.filter((p) => back.has(p.id)).map((p) => ({ ...p, stock: round3(p.stock + (back.get(p.id) ?? 0)), updatedAt: at }));
+      const customer = sale.customerId && sale.paidCredit ? v.customers.find((x) => x.id === sale.customerId) : undefined;
+      const cust = customer ? { ...customer, balance: round2(customer.balance - sale.paidCredit), updatedAt: at } : null;
+      const voided = { ...sale, status: "void", note: reason, updatedAt: at };
+      let next = putRows(L, "sales", [voided]);
+      next = putRows(next, "products", products);
+      if (cust) next = putRows(next, "customers", [cust]);
+      persist(next);
+      queue({ id: saleId, entity: "sales", action: "upsert", data: voided as unknown as Row, at, device });
+      for (const p of products) queue(counterOp("products", p, ["stock"], at));
+      if (cust) queue(counterOp("customers", cust, ["balance"], at));
       auditRow("void", "sales", saleId, `إلغاء فاتورة ${sale.ref} — السبب: ${reason}`);
+      return true;
     },
-    [persistSnap, queue, auditRow, device],
+    [ctx, persist, queue, auditRow, device, counterOp],
   );
+
+  /** Quantity of a sold line (display unit) that was not returned yet. */
+  const returnedOf = useCallback((v: Snapshot, item: SaleItem) => {
+    const sale = v.sales.find((s) => s.id === item.saleId);
+    const rets = v.sales.filter((s) => s.status === "return" && (s.returnOf === item.saleId || (!s.returnOf && sale && (s.note ?? "").startsWith(`${sale.ref} ·`))));
+    const ids = new Set(rets.map((s) => s.id));
+    const lines = v.saleItems.filter((i) => ids.has(i.saleId) && (i.sourceItemId ? i.sourceItemId === item.id : i.productId === item.productId && i.unit === item.unit && (i.variant ?? null) === (item.variant ?? null)));
+    return {
+      qty: round3(lines.reduce((a, i) => a + Math.abs(i.displayQty), 0)),
+      money: round2(lines.reduce((a, i) => a + Math.abs(i.net ?? i.total), 0)),
+    };
+  }, []);
+
+  const returnable = useCallback((itemId: string) => {
+    const L = listsRef.current;
+    const v = L ? viewOf(L, shopIdRef.current) : null;
+    const it = v?.saleItems.find((i) => i.id === itemId);
+    if (!v || !it) return 0;
+    return Math.max(0, round3(it.displayQty - returnedOf(v, it).qty));
+  }, [returnedOf]);
 
   /* ── sales returns (restock + refund, keeps the audit trail) ── */
   const recordReturn = useCallback<StoreApi["recordReturn"]>(
-    (saleId, items, reason, refund) => {
-      const s = snapRef.current;
-      if (!s) return null;
-      const orig = s.sales.find((x) => x.id === saleId);
+    (saleId, picks, reason, refund) => {
+      const c = ctx();
+      if (!c) return null;
+      const { L, v, at, by, st, shop } = c;
+      const orig = v.sales.find((x) => x.id === saleId);
       if (!orig || orig.status === "void" || orig.status === "return") return null;
-      const origItems = s.saleItems.filter((i) => i.saleId === saleId);
-      const picked = items
-        .map((it) => {
-          const oi = origItems.find((x) => x.id === it.itemId);
+      const origItems = v.saleItems.filter((i) => i.saleId === saleId);
+      // what the customer really paid for each line (after the invoice discount)
+      const paidFor = new Map<string, number>();
+      const nets = origItems.every((i) => typeof i.net === "number") ? origItems.map((i) => i.net as number) : allocate(orig.total, origItems.map((i) => i.total));
+      origItems.forEach((i, k) => paidFor.set(i.id, nets[k]));
+      const picked = picks
+        .map((p) => {
+          const oi = origItems.find((x) => x.id === p.itemId);
           if (!oi) return null;
-          const displayQty = Math.min(Math.max(0, it.displayQty), oi.displayQty);
+          const done = returnedOf(v, oi);
+          const left = round3(oi.displayQty - done.qty);
+          const displayQty = round3(Math.min(Math.max(0, p.displayQty), left));
           if (displayQty <= 0) return null;
-          const share = oi.displayQty > 0 ? displayQty / oi.displayQty : 0;
-          return { oi, displayQty, share, baseQty: round3(displayQty * oi.factor), total: round2(oi.total * share) };
+          const linePaid = paidFor.get(oi.id) ?? oi.total;
+          // the last part returned gets exactly what is left of the line (no cent lost to rounding)
+          const total = displayQty >= left ? round2(linePaid - done.money) : round2((linePaid * displayQty) / (oi.displayQty || 1));
+          return { oi, displayQty, baseQty: round3(displayQty * oi.factor), total: Math.max(0, total) };
         })
         .filter((x): x is NonNullable<typeof x> => x !== null);
       if (!picked.length) return null;
 
-      const at = new Date().toISOString();
-      const st = s.staff.find((x) => x.id === currentStaffId) ?? s.staff[0] ?? null;
       const amount = round2(picked.reduce((a, x) => a + x.total, 0));
+      const customer = orig.customerId ? v.customers.find((x) => x.id === orig.customerId) : undefined;
+      const toCredit = refund === "credit" && customer;
       const id = uid("sal");
-      const ref = `RET-${String(s.sales.filter((x) => x.status === "return").length + 1).padStart(4, "0")}`;
-
-      const sale = {
+      const ref = nextRef("RET", v.sales.map((x) => x.ref), c.tag, 4);
+      const tax = orig.tax && orig.total ? round2((orig.tax * amount) / orig.total) : 0;
+      const sale: Sale = {
         ...orig,
-        id, ref, status: "return", note: `${orig.ref} · ${reason}`,
-        subtotal: -amount, discount: 0, tax: 0, total: -amount,
-        paidCash: refund === "cash" ? -amount : 0,
-        paidCard: 0,
-        paidCredit: refund === "credit" ? -amount : 0,
-        staffId: st?.id ?? null, staffName: st?.name ?? null,
-        device, createdAt: at, updatedAt: at,
+        id, ref, status: "return", note: `${orig.ref} · ${reason}`, returnOf: orig.id,
+        subtotal: -amount, discount: 0, tax: -tax, total: -amount,
+        paidCash: toCredit ? 0 : -amount, paidCard: 0, paidCredit: toCredit ? -amount : 0,
+        staffId: st?.id ?? null, staffName: st?.name ?? null, tendered: null, change: null,
+        device, createdAt: at, updatedAt: at, by, shopId: shop.id,
       };
-      const newItems = picked.map((x) => ({
-        ...x.oi, id: uid("sit"), saleId: id,
-        qty: -x.baseQty, displayQty: -x.displayQty, total: -x.total, discount: 0, updatedAt: at,
+      const newItems: SaleItem[] = picked.map((x) => ({
+        ...x.oi, id: uid("sit"), saleId: id, sourceItemId: x.oi.id, amount: null,
+        qty: -x.baseQty, displayQty: -x.displayQty, total: -x.total, net: -x.total, discount: 0, updatedAt: at, by,
       }));
+      const back = new Map<string, number>();
+      for (const x of picked) if (!isAdHoc(x.oi.productId)) back.set(x.oi.productId, (back.get(x.oi.productId) ?? 0) + x.baseQty);
+      const products = v.products.filter((p) => back.has(p.id)).map((p) => ({ ...p, stock: round3(p.stock + (back.get(p.id) ?? 0)), updatedAt: at }));
+      const cust = toCredit ? { ...customer!, balance: round2(customer!.balance - amount), updatedAt: at } : null;
 
-      const products = s.products.map((p) => {
-        const back = picked.filter((x) => x.oi.productId === p.id).reduce((a, x) => a + x.baseQty, 0);
-        return back ? { ...p, stock: round3(p.stock + back), updatedAt: at } : p;
-      });
-      const customers =
-        refund === "credit" && orig.customerId
-          ? s.customers.map((c) => (c.id === orig.customerId ? { ...c, balance: round2(Math.max(0, c.balance - amount)), updatedAt: at } : c))
-          : s.customers;
-
-      persistSnap({ ...s, products, customers, sales: [sale, ...s.sales], saleItems: [...newItems, ...s.saleItems] });
-      queue({ id, entity: "sales", action: "upsert", data: sale as unknown as Record<string, unknown>, at, device });
-      for (const it of newItems) queue({ id: it.id, entity: "saleItems", action: "upsert", data: it as unknown as Record<string, unknown>, at, device });
-      for (const p of products) queue({ id: p.id, entity: "products", action: "upsert", data: p as unknown as Record<string, unknown>, at, device });
-      for (const c of customers) queue({ id: c.id, entity: "customers", action: "upsert", data: c as unknown as Record<string, unknown>, at, device });
-      auditRow("return", "sales", id, `مرتجع ${amount} من فاتورة ${orig.ref} (${reason}) — ${refund === "cash" ? "نقداً" : "خصم من الدين"}`);
+      let next = putRows(L, "sales", [sale]);
+      next = putRows(next, "saleItems", newItems);
+      next = putRows(next, "products", products);
+      if (cust) next = putRows(next, "customers", [cust]);
+      persist(next);
+      queue({ id, entity: "sales", action: "upsert", data: sale as unknown as Row, at, device });
+      for (const it of newItems) queue({ id: it.id, entity: "saleItems", action: "upsert", data: it as unknown as Row, at, device });
+      for (const p of products) queue(counterOp("products", p, ["stock"], at));
+      if (cust) queue(counterOp("customers", cust, ["balance"], at));
+      auditRow("return", "sales", id, `مرتجع ${amount} من فاتورة ${orig.ref} (${reason}) — ${toCredit ? "خصم من الدين" : "نقداً"}`);
       return { saleId: id, ref, total: amount };
     },
-    [currentStaffId, device, persistSnap, queue, auditRow],
+    [ctx, device, persist, queue, auditRow, counterOp, returnedOf],
   );
+
+  /* ── shops ── */
+  const setShopId = useCallback((id: string) => {
+    setChosenShop(id);
+    writeLS(LS.shop, id);
+  }, []);
+
+  const addShop = useCallback<StoreApi["addShop"]>((input) => {
+    const c = ctx();
+    if (!c || sessionRef.current?.kind !== "owner") return null;
+    const { L, at } = c;
+    const id = uid("shop");
+    const base = c.shop;
+    const shop: Shop = {
+      ...base,
+      id, shopId: id, publicId: id, active: true, createdAt: at, updatedAt: at,
+      name: input.name.trim() || "محل جديد", type: input.type ?? base.type, currency: input.currency ?? base.currency,
+      catalogOf: input.catalogOf && L.shops.some((s) => s.id === input.catalogOf) ? input.catalogOf : null,
+      openingCash: 0, bankCash: 0, address: null, phone: null, receiptHeader: null,
+    };
+    let next = putRows(L, "shops", [shop]);
+    const ops: SyncOp[] = [{ id, entity: "shops", action: "upsert", data: shop as unknown as Row, at, device }];
+    if (shop.catalogOf) {
+      // shared catalogue: the new shop starts with every product of the source, stock 0
+      const src = shop.catalogOf;
+      const linkCats = next.categories.filter((x) => x.shopId === src && !isOpenCategory(x.id));
+      const linkProds = next.products.filter((p) => p.shopId === src && isShareable(p));
+      const keyed: SyncOp[] = [];
+      const srcCats = linkCats.map((x) => (x.catalogKey ? x : { ...x, catalogKey: x.id, updatedAt: at }));
+      const srcProds = linkProds.map((p) => (p.catalogKey ? p : { ...p, catalogKey: p.id, updatedAt: at }));
+      for (const x of srcCats) if (!linkCats.find((o) => o.id === x.id)?.catalogKey) keyed.push({ id: x.id, entity: "categories", action: "upsert", data: pick(x, ["id", "shopId", "catalogKey", "updatedAt"]), merge: true, at, device });
+      for (const p of srcProds) if (!linkProds.find((o) => o.id === p.id)?.catalogKey) keyed.push({ id: p.id, entity: "products", action: "upsert", data: pick(p, ["id", "shopId", "catalogKey", "updatedAt"]), merge: true, at, device });
+      next = putRows(next, "categories", srcCats);
+      next = putRows(next, "products", srcProds);
+      const catMap = new Map<string, string>();
+      const cats = srcCats.map((x) => { const copy = mirrorCategory(x, undefined, id, () => uid("cat"), at); catMap.set(x.id, copy.id); return copy; });
+      const prods = srcProds.map((p) => mirrorProduct(p, undefined, id, p.categoryId ? catMap.get(p.categoryId) ?? null : null, () => uid("prd"), at));
+      next = putRows(next, "categories", cats);
+      next = putRows(next, "products", prods);
+      ops.push(...keyed);
+      for (const x of cats) ops.push({ id: x.id, entity: "categories", action: "upsert", data: x as unknown as Row, at, device });
+      for (const p of prods) ops.push({ id: p.id, entity: "products", action: "upsert", data: p as unknown as Row, at, device });
+    }
+    persist(next);
+    for (const op of ops) queue(op);
+    auditRow("create", "shops", id, `إضافة محل: ${shop.name}${shop.catalogOf ? " · كتالوج مشترك" : " · مستقل"}`);
+    return id;
+  }, [ctx, persist, queue, auditRow, device]);
 
   /* ── POS multi-window tabs ── */
   const persistTabs = useCallback((next: SaleTab[], active?: string) => {
@@ -733,9 +1113,10 @@ export function StoreProvider({ children, remote: remoteFactory }: { children: R
       persistTabs(
         tabs.map((t) => {
           if (t.id !== tabId) return t;
-          const existing = line.noMerge
+          // lines sold by amount keep their exact total: never merged with another line
+          const existing = line.noMerge || line.amount
             ? undefined
-            : t.lines.find((l) => l.productId === line.productId && l.unit === line.unit && (l.variant ?? null) === (line.variant ?? null));
+            : t.lines.find((l) => !l.amount && !l.noMerge && l.productId === line.productId && l.unit === line.unit && (l.variant ?? null) === (line.variant ?? null) && l.price === line.price);
           if (existing)
             return { ...t, lines: t.lines.map((l) => (l.id === existing.id ? { ...l, displayQty: round3(l.displayQty + line.displayQty) } : l)) };
           return { ...t, lines: [...t.lines, line] };
@@ -768,7 +1149,7 @@ export function StoreProvider({ children, remote: remoteFactory }: { children: R
   }, []);
 
   const setCurrentStaff = useCallback((id: string | null) => {
-    setCurrentStaffId(id);
+    setPickedStaffId(id);
     writeLS(LS.staff, id);
   }, []);
 
@@ -786,28 +1167,36 @@ export function StoreProvider({ children, remote: remoteFactory }: { children: R
   }, [notify]);
 
   const resetDemo = useCallback(async () => {
-    if (!needOnline()) return;
+    if (!needOnline() || sessionRef.current?.kind !== "owner") return;
     const { buildSeedSnapshot } = await import("@/lib/seed");
     engine.replaceAll(buildSeedSnapshot());
     notify("تمت إعادة تعيين البيانات التجريبية");
   }, [engine, needOnline, notify]);
 
   const resetEmpty = useCallback(async () => {
-    if (!needOnline()) return;
+    if (!needOnline() || sessionRef.current?.kind !== "owner") return;
+    const L = listsRef.current;
     const { buildEmptySnapshot } = await import("@/lib/seed");
-    const cur = snapRef.current?.shop;
-    const fresh = buildEmptySnapshot();
-    // a real shop keeps its name, phone, receipt texts…; the demo shop starts from scratch
-    if (cur && cur.id && cur.id !== "shop-tahiro-demo") {
-      fresh.shop = { ...cur, openingCash: 0, bankCash: 0, updatedAt: new Date().toISOString() };
-      fresh.staff = fresh.staff.map((s) => ({ ...s, shopId: cur.id }));
-      fresh.audit = fresh.audit.map((a) => ({ ...a, shopId: cur.id, entityId: cur.id }));
+    const at = new Date().toISOString();
+    const real = L?.shops.filter((s) => s.id !== "shop-tahiro-demo") ?? [];
+    if (!L || !real.length) {
+      engine.replaceAll(buildEmptySnapshot());
+    } else {
+      // real shops keep their name, phone, receipt texts… and their staff; every sale, product and debt goes
+      const fresh = buildEmptySnapshot({ shopId: real[0].id });
+      fresh.shops = real.map((s) => ({ ...s, openingCash: 0, bankCash: 0, updatedAt: at }));
+      const ids = new Set(real.map((s) => s.id));
+      fresh.staff = L.staff.filter((s) => ids.has(s.shopId) || s.role === "owner");
+      if (!fresh.staff.length) fresh.staff = buildEmptySnapshot({ shopId: real[0].id }).staff;
+      engine.replaceAll(fresh);
     }
-    engine.replaceAll(fresh);
     notify("تم مسح البيانات · متجر فارغ");
   }, [engine, needOnline, notify]);
 
-  const replaceSnapshot = useCallback((s: Snapshot) => engine.replaceAll(s), [engine]);
+  const replaceSnapshot = useCallback((s: Lists) => {
+    if (sessionRef.current?.kind !== "owner") return;
+    engine.replaceAll(toLists(s));
+  }, [engine]);
 
   const startStore = useCallback<StoreApi["startStore"]>(
     async (mode, opts) => {
@@ -817,59 +1206,156 @@ export function StoreProvider({ children, remote: remoteFactory }: { children: R
     [engine],
   );
 
-  const signOut = useCallback(async () => {
+  const signOut = useCallback(async (opts: { force?: boolean } = {}) => {
+    const s = sessionRef.current;
+    const left = () => engine.journal.outbox.length + engine.journal.inflight.reduce((a, b) => a + b.ops.length, 0);
+    // last chance to send what is pending (a few seconds at most)
+    if (left() && (typeof navigator === "undefined" || navigator.onLine !== false)) {
+      await Promise.race([engine.push(), new Promise((r) => setTimeout(r, 6000))]);
+    }
+    const unsent = left();
+    if (unsent && !opts.force && s) return { signedOut: false, unsent };
+    const who = s?.uid ?? user?.uid ?? null;
+    sessionRef.current = null; // clearing must not overwrite this account's saved journal
     engine.clearLocal();
-    await idbDel(IDB_STATE);
-    try {
-      localStorage.removeItem(LS.journal);
-      localStorage.removeItem(LS.legacyOutbox);
-    } catch { /* ignore */ }
+    if (who) {
+      // this account's copy leaves the device; its unsent changes stay, for its next sign-in here
+      await idbDel(IDB_STATE(who));
+      if (!unsent) removeLS(LS.journal(who));
+      if (s?.kind === "worker") removeLS(LS.member(who));
+    }
+    setPickedStaffId(null);
+    removeLS(LS.staff);
     await auth.signOut();
-    return true;
-  }, [engine, auth]);
+    return { signedOut: true, unsent };
+  }, [engine, auth, user]);
 
-  /* ── after the first full download: give every product/customer/supplier a recall code
-        (the server used to do this; rows created offline on any device get one here) ── */
-  const ensureCodes = useCallback(() => {
-    const s = snapRef.current;
-    if (!s) return;
+  /* ── worker accounts (owner) ── */
+  const saveWorker = useCallback<StoreApi["saveWorker"]>(async (w) => {
+    const c = ctx();
+    if (!c || sessionRef.current?.kind !== "owner") return { ok: false, error: "wk.err.owner" };
+    if (typeof navigator !== "undefined" && navigator.onLine === false) return { ok: false, error: "wk.err.offline" };
+    const workers = await import("@/lib/workers");
+    const username = workers.normalizeUsername(w.username);
+    const problem = workers.usernameProblem(username);
+    if (problem) return { ok: false, error: problem };
     const at = new Date().toISOString();
+    const existing = w.staffId ? c.L.staff.find((s) => s.id === w.staffId) : undefined;
+    const taken = c.L.staff.find((s) => s.username === username && s.id !== existing?.id);
+    if (taken) return { ok: false, error: "wk.err.userTaken" };
+    try {
+      let workerUid = existing?.uid ?? null;
+      if (!workerUid) {
+        if (!w.password || w.password.length < 6) return { ok: false, error: "auth.err.weak" };
+        workerUid = await workers.createWorkerLogin(username, w.password);
+      } else if (w.password) {
+        if (w.password.length < 6) return { ok: false, error: "auth.err.weak" };
+        if (!w.currentPassword) return { ok: false, error: "wk.err.currentPw" };
+        await workers.changeWorkerPassword(existing?.username ?? username, w.currentPassword, w.password);
+      }
+      const staffId = existing?.id ?? uid("stf");
+      const staffRow: Staff = {
+        ...(existing ?? { pin: "0000" }),
+        id: staffId, shopId: w.shopId, name: w.name.trim() || username, role: w.role, color: w.color ?? existing?.color ?? "#0ea5a4",
+        emoji: w.emoji ?? existing?.emoji ?? null, active: w.active, commissionPct: round2(w.commissionPct || 0),
+        perms: w.perms, uid: workerUid, username, updatedAt: at,
+      } as Staff;
+      const memberDoc: Member = {
+        uid: workerUid, shopId: w.shopId, staffId, username, name: staffRow.name, role: w.role, perms: w.perms,
+        active: w.active, createdAt: existing ? at : at, updatedAt: at,
+      };
+      await workers.writeMember(memberDoc);
+      // the worker's device finds its shop by shopId: make sure the shop record carries it
+      const shop = c.L.shops.find((s) => s.id === w.shopId);
+      if (shop && shop.shopId !== shop.id) upsert("shops", { ...shop, shopId: shop.id });
+      upsert("staff", staffRow as unknown as Row, `${existing ? "تعديل" : "إضافة"} حساب عامل: ${staffRow.name} (${username})`);
+      return { ok: true };
+    } catch (e) {
+      const { authErrorKey } = await import("@/lib/auth");
+      const code = typeof e === "object" && e && "code" in e ? String((e as { code: unknown }).code) : "";
+      if (code === "auth/email-already-in-use") return { ok: false, error: "wk.err.userTaken" };
+      if (code === "permission-denied") return { ok: false, error: "wk.err.rules" };
+      return { ok: false, error: authErrorKey(e) };
+    }
+  }, [ctx, upsert]);
+
+  /* ── after the first full download (owner): records written by earlier versions get the
+        fields multi-shop needs, and every product/customer/supplier a recall code ── */
+  const ensureShape = useCallback(() => {
+    const L = listsRef.current;
+    if (!L || sessionRef.current?.kind !== "owner") return;
+    const at = new Date().toISOString();
+    const home = homeShopId(L);
+    const ops: SyncOp[] = [];
+    let next = L;
+    const shops = L.shops.filter((s) => s.shopId !== s.id || !s.publicId || s.active === undefined || !s.createdAt).map((s) => ({
+      ...s, shopId: s.id, publicId: s.publicId || (s.id === home ? "main" : s.id), active: s.active ?? true, createdAt: s.createdAt ?? s.updatedAt ?? at, updatedAt: at,
+    }));
+    if (shops.length) {
+      next = putRows(next, "shops", shops);
+      for (const s of shops) ops.push({ id: s.id, entity: "shops", action: "upsert", data: s as unknown as Row, at, device: deviceRef.current });
+    }
+    if (home) {
+      for (const k of ENTITIES) {
+        if (k === "shops") continue;
+        const key = k as keyof Lists;
+        const missing = (next[key] as unknown as Row[]).filter((r) => !r.shopId);
+        if (!missing.length) continue;
+        const fixed: Row[] = missing.map((r) => ({ ...r, shopId: home }));
+        next = putRows(next, key, fixed as never[]);
+        for (const r of fixed) ops.push({ id: String(r.id), entity: k, action: "upsert", data: pick(r, ["id", "shopId"]), merge: true, at, device: deviceRef.current });
+      }
+    }
     const order = <T extends { id: string }>(rows: T[]) =>
       [...rows].sort((a, b) => {
         const ka = String((a as Record<string, unknown>).createdAt ?? a.id);
         const kb = String((b as Record<string, unknown>).createdAt ?? b.id);
         return ka < kb ? -1 : ka > kb ? 1 : 0;
       });
-    const changed: { entity: Entity; row: Record<string, unknown> }[] = [];
-    const fill = <T extends { id: string; code: string | null }>(rows: T[], series: "product" | "customer" | "supplier", entity: Entity): T[] => {
-      if (!rows.some((r) => !r.code)) return rows;
-      const taken: (string | null)[] = rows.map((r) => r.code);
-      const codes = new Map<string, string>();
-      for (const r of order(rows)) {
-        if (r.code) continue;
-        const code = nextCode(taken, series);
-        taken.push(code);
-        codes.set(r.id, code);
-      }
-      return rows.map((r) => {
-        const code = codes.get(r.id);
-        if (!code) return r;
-        const row = { ...r, code, updatedAt: at };
-        changed.push({ entity, row: row as unknown as Record<string, unknown> });
-        return row;
-      });
-    };
-    const next: Snapshot = {
-      ...s,
-      products: fill(s.products, "product", "products"),
-      customers: fill(s.customers, "customer", "customers"),
-      suppliers: fill(s.suppliers, "supplier", "suppliers"),
-    };
-    if (!changed.length) return;
-    persistSnap(next);
-    for (const c of changed) queue({ id: String(c.row.id), entity: c.entity, action: "upsert", data: c.row, at, device: deviceRef.current });
-  }, [persistSnap, queue]);
-  useEffect(() => { readyHook.current = ensureCodes; }, [ensureCodes]);
+    for (const shop of next.shops) {
+      const v = viewOf(next, shop.id);
+      if (!v) continue;
+      const fill = <T extends { id: string; code: string | null }>(rows: T[], series: "product" | "customer" | "supplier", entity: "products" | "customers" | "suppliers") => {
+        if (!rows.some((r) => !r.code)) return;
+        const taken: (string | null)[] = rows.map((r) => r.code);
+        const fixed: T[] = [];
+        for (const r of order(rows)) {
+          if (r.code) continue;
+          const code = nextCode(taken, series);
+          taken.push(code);
+          fixed.push({ ...r, code, updatedAt: at });
+        }
+        next = putRows(next, entity, fixed as never[]);
+        for (const r of fixed) ops.push({ id: r.id, entity, action: "upsert", data: pick(r, ["id", "shopId", "code", "updatedAt"]), merge: true, at, device: deviceRef.current });
+      };
+      fill(v.products, "product", "products");
+      fill(v.customers, "customer", "customers");
+      fill(v.suppliers, "supplier", "suppliers");
+    }
+    if (!ops.length) return;
+    persist(next);
+    for (const op of ops) queue(op);
+  }, [persist, queue]);
+  useEffect(() => { readyHook.current = ensureShape; }, [ensureShape]);
+  useEffect(() => {
+    refusedHook.current = (n) => notify(`رفضت السحابة ${n} تعديلًا خارج صلاحياتك · ${n} change(s) refused`, "warn");
+  }, [notify]);
+
+  // the owner's picked shop was closed or does not exist (any more): show the first open shop
+  useEffect(() => {
+    if (!lists || session?.kind !== "owner" || !chosenShop) return;
+    if (!lists.shops.some((s) => s.id === chosenShop && s.active !== false)) {
+      const first = activeShops(lists)[0];
+      if (first) queueMicrotask(() => setShopId(first.id));
+    }
+  }, [lists, session, chosenShop, setShopId]);
+
+  const can = useCallback((p: keyof Perms) => {
+    const s = sessionRef.current ?? session;
+    if (!s) return false;
+    if (s.kind === "owner") return true;
+    return Boolean(s.member.perms?.[p]);
+  }, [session]);
 
   const status: SyncStatus = !snap
     ? "booting"
@@ -881,21 +1367,29 @@ export function StoreProvider({ children, remote: remoteFactory }: { children: R
   const lastSync = engineStatus?.lastSync ?? null;
   const access: Access = engineStatus?.access ?? "unknown";
   const setup: Setup = engineStatus?.setup ?? "unknown";
-  const account = useMemo(() => (auth.user ? { email: auth.user.email } : null), [auth.user]);
+  const account = useMemo(
+    () => (auth.user ? { email: auth.user.worker ? null : auth.user.email, username: session?.kind === "worker" ? session.member.username : null } : null),
+    [auth.user, session],
+  );
+  const shops = useMemo(() => (lists ? activeShops(lists) : []), [lists]);
+  const isOwner = session?.kind === "owner";
+  const ownerLists = isOwner ? lists : null;
+  const shownShopId = snap?.shop.id ?? null;
 
   const value = useMemo<StoreApi>(
     () => ({
-      snap, status, pending, lastSync, device, setDevice, tabs, activeTabId, setActiveTab: setActiveTabId,
+      snap, lists: ownerLists, shops, shopId: shownShopId, setShopId, addShop, session, isOwner, can,
+      status, pending, lastSync, device, setDevice, tabs, activeTabId, setActiveTab: setActiveTabId,
       newTab, closeTab, renameTab, updateTab, addLine, updateLine, removeLine, clearTab,
       currentStaffId, setCurrentStaff, upsert, remove, recordSale, recordPurchase, recordPayment,
-      recordExpense, openProduct, openShift, closeShift, voidSale, recordReturn, syncNow, resetDemo, resetEmpty,
-      replaceSnapshot, toast, notify, access, setup, startStore, signOut, account,
+      recordExpense, openProduct, openShift, closeShift, voidSale, recordReturn, returnable, syncNow, resetDemo, resetEmpty,
+      replaceSnapshot, toast, notify, access, setup, startStore, signOut, account, memberState, saveWorker,
     }),
-    [snap, status, pending, lastSync, device, setDevice, tabs, activeTabId, newTab, closeTab, renameTab,
-      updateTab, addLine, updateLine, removeLine, clearTab, currentStaffId, setCurrentStaff, upsert, remove,
-      recordSale, recordPurchase, recordPayment, recordExpense, openProduct, openShift, closeShift, voidSale,
-      recordReturn, syncNow, resetDemo, resetEmpty, replaceSnapshot, toast, notify, access, setup, startStore,
-      signOut, account],
+    [snap, ownerLists, shops, shownShopId, setShopId, addShop, session, isOwner, can, status, pending, lastSync, device, setDevice,
+      tabs, activeTabId, newTab, closeTab, renameTab, updateTab, addLine, updateLine, removeLine, clearTab, currentStaffId,
+      setCurrentStaff, upsert, remove, recordSale, recordPurchase, recordPayment, recordExpense, openProduct, openShift,
+      closeShift, voidSale, recordReturn, returnable, syncNow, resetDemo, resetEmpty, replaceSnapshot, toast, notify, access,
+      setup, startStore, signOut, account, memberState, saveWorker],
   );
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
@@ -920,6 +1414,12 @@ export function useStore(): StoreApi {
   const v = useContext(Ctx);
   if (!v) throw new Error("useStore must be used inside StoreProvider");
   return v;
+}
+
+/** Permissions of the signed-in account (the owner has all of them). */
+export function usePerms(): Perms {
+  const { session } = useStore();
+  return session?.kind === "worker" ? { ...session.member.perms } : OWNER_PERMS;
 }
 
 export { ENTITIES };

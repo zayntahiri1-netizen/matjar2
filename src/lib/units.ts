@@ -4,6 +4,8 @@
  * can buy in "carton (24)" and sell in "piece" or buy "1 L perfume" and sell "30 ml".
  */
 
+import { roundTo } from "@/lib/money";
+
 export type UnitFamily = "count" | "weight" | "volume" | "length" | "area" | "time";
 
 export type UnitDef = {
@@ -109,9 +111,9 @@ export function toBase(qty: number, unit: string, factor = 1): number {
   return qty * unitDef(unit).factor * factor;
 }
 
+/** Exact decimal rounding (see money.ts). */
 export function round(v: number, digits = 2): number {
-  const p = Math.pow(10, digits);
-  return Math.round((v + Number.EPSILON) * p) / p;
+  return roundTo(v, digits);
 }
 
 /** Human quantity, e.g. "1.5 kg" / "٢٤ قطعة" */

@@ -192,6 +192,10 @@ html[lang="ar"] body {
 .print-only {
   display: none;
 }
+/* the copy of a window's printable part (src/lib/print.ts): printed instead of the original */
+#print-root {
+  display: none;
+}
 @media print {
   body * {
     visibility: hidden !important;
@@ -214,15 +218,28 @@ html[lang="ar"] body {
   .no-print {
     display: none !important;
   }
+  #print-root {
+    display: block !important;
+  }
+  .print-copy .print-area,
+  .print-copy .print-area * {
+    visibility: hidden !important;
+  }
+  .print-copy #print-root .print-area,
+  .print-copy #print-root .print-area * {
+    visibility: visible !important;
+  }
   @page {
     margin: 3mm;
   }
 }
-.receipt-58 .print-area {
+.receipt-58 .print-area,
+#print-root.receipt-58 .print-area {
   max-width: 58mm;
   font-size: 11px;
 }
-.receipt-80 .print-area {
+.receipt-80 .print-area,
+#print-root.receipt-80 .print-area {
   max-width: 80mm;
   font-size: 12px;
 }

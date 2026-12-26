@@ -1,11 +1,13 @@
 package com.tahiro.pos
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
@@ -31,6 +33,7 @@ import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -75,8 +78,25 @@ class MainActivity : AppCompatActivity() {
         filePathCallback = null
     }
 
+    /** the page's camera request (barcode scanner, invoice photo) waiting for Android's own camera permission */
+    private var pendingCamera: PermissionRequest? = null
     private val askCamera = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) toast("Camera ready") else toast("Camera permission denied")
+        val request = pendingCamera
+        pendingCamera = null
+        if (request != null) { if (granted) request.grant(request.resources) else request.deny() }
+        if (!granted) toast("Camera permission denied")
+    }
+
+    /** The WebView may only use the camera once Android itself has granted it to the app (asked at runtime). */
+    private fun answerPermission(request: PermissionRequest) {
+        if (request.origin?.host != appHost) { request.deny(); return }
+        val wantsCamera = request.resources.contains(PermissionRequest.RESOURCE_VIDEO_CAPTURE)
+        val hasCamera = ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        if (wantsCamera && !hasCamera) {
+            pendingCamera?.deny()
+            pendingCamera = request
+            askCamera.launch(Manifest.permission.CAMERA)
+        } else request.grant(request.resources)
     }
 
     /** activity-level toast (the one in Bridge is only visible inside Bridge) */
@@ -144,7 +164,7 @@ class MainActivity : AppCompatActivity() {
         web.addJavascriptInterface(Bridge(), "TahiroAndroid")
 
         web.webChromeClient = object : WebChromeClient() {
-            override fun onPermissionRequest(request: PermissionRequest) = runOnUiThread { request.grant(request.resources) }
+            override fun onPermissionRequest(request: PermissionRequest) = runOnUiThread { answerPermission(request) }
             override fun onShowFileChooser(v: WebView?, cb: ValueCallback<Array<Uri>>?, params: FileChooserParams?): Boolean {
                 filePathCallback?.onReceiveValue(null)
                 filePathCallback = cb

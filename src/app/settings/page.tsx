@@ -1,5 +1,6 @@
 "use client";
 
+import { decimalInput } from "@/lib/money";
 import React, { useRef, useState } from "react";
 import { useI18n } from "@/lib/i18n";
 import { LANGS } from "@/lib/i18n/dict";
@@ -14,14 +15,17 @@ import { download } from "@/lib/download";
 import { capital } from "@/lib/metrics";
 import { InstallButton, usePWA } from "@/components/PWA";
 import { bridge, isStandalone, nativePlatform, nativeVersion } from "@/lib/native";
-import type { Snapshot } from "@/lib/types";
+import { listsFromBackup } from "@/lib/shops";
+import { SignOutButton } from "@/components/AccountMenu";
+import { AiSection, ShopsSection, storefrontUrl } from "@/components/SettingsShops";
+import { printNow } from "@/lib/print";
 
 export default function SettingsPage() {
   const {
     t, lang, setLang, currency, setCurrency, secondaryCurrency, setSecondaryCurrency, fxRate, setFxRate,
     numbering, setNumbering, money, num, date, detected, currencyName, locale,
   } = useI18n();
-  const { snap, upsert, status, pending, lastSync, syncNow, resetDemo, resetEmpty, replaceSnapshot, device, setDevice, notify, account, signOut } = useStore();
+  const { snap, lists, upsert, status, pending, lastSync, syncNow, resetDemo, resetEmpty, replaceSnapshot, device, setDevice, notify, account } = useStore();
   const fileRef = useRef<HTMLInputElement>(null);
   const pwa = usePWA();
   const [theme, setThemeState] = useState(() => (typeof document !== "undefined" && document.documentElement.classList.contains("dark") ? "dark" : "light"));
@@ -41,17 +45,19 @@ export default function SettingsPage() {
     try { localStorage.setItem("tahiro.theme", v); } catch { /* ignore */ }
   };
 
+  // every shop goes into the backup (the one-shop files of earlier versions can still be restored)
   const backup = () => {
-    download(`tahiro-backup-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify({ exportedAt: new Date().toISOString(), device, snapshot: snap }, null, 2), "application/json");
+    download(`tahiro-backup-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify({ exportedAt: new Date().toISOString(), device, format: 2, snapshot: lists ?? snap }, null, 2), "application/json");
     notify(t("set.backupNow"));
   };
 
   const restore = async (file: File) => {
     try {
       const text = await file.text();
-      const parsed = JSON.parse(text) as { snapshot?: Snapshot } | Snapshot;
-      const next = (parsed as { snapshot?: Snapshot }).snapshot ?? (parsed as Snapshot);
-      if (!next?.shop || !Array.isArray(next.products)) throw new Error("bad file");
+      const parsed = JSON.parse(text) as { snapshot?: unknown };
+      const next = listsFromBackup(parsed?.snapshot ?? parsed);
+      if (!next || !Array.isArray(next.products)) throw new Error("bad file");
+      if (!confirm(t("set.restoreConfirm", { n: next.shops.length }))) return;
       replaceSnapshot(next);
       notify(t("set.restoreNow"));
     } catch {
@@ -65,6 +71,7 @@ export default function SettingsPage() {
         actions={<Badge tone={status === "online" ? "mint" : status === "syncing" ? "teal" : "amber"} icon={status === "offline" ? "wifiOff" : "wifi"}>{status === "online" ? t("status.online") : status === "offline" ? t("status.offline") : t("status.syncing")}</Badge>} />
       <PageBody>
         <div className="grid gap-3 xl:grid-cols-2">
+          <ShopsSection />
           {/* language & region */}
           <SectionCard icon="globe" title={t("set.language")} sub={detected ? `${t("onb.country")}: ${detected.country ?? detected.lang} · ${t("onb.auto")}` : t("onb.sub")}>
             <div className="space-y-3">
@@ -93,7 +100,7 @@ export default function SettingsPage() {
               </div>
               {secondaryCurrency ? (
                 <Field label={`${t("set.fxRate")} — 1 ${currency} = ? ${secondaryCurrency}`} hint={`${money(1000)} ≈ ${(1000 * fxRate).toFixed(2)} ${secondaryCurrency}`}>
-                  <Input value={String(fxRate)} inputMode="decimal" onChange={(e) => { const v = Number(e.target.value.replace(/[^\d.]/g, "") || 0); setFxRate(v); setShop({ fxRate: v }, "تحديث سعر الصرف"); }} className="tnum font-extrabold" />
+                  <Input value={String(fxRate)} inputMode="decimal" onChange={(e) => { const v = Number(decimalInput(e.target.value) || 0); setFxRate(v); setShop({ fxRate: v }, "تحديث سعر الصرف"); }} className="tnum font-extrabold" />
                 </Field>
               ) : null}
               <Field label={t("set.numbers")}>
@@ -184,11 +191,11 @@ export default function SettingsPage() {
                 </Field>
               </div>
               <div className="rounded-2xl border border-ink-100 p-3 dark:border-white/10">
-                <Toggle checked={shop.taxEnabled} onChange={(v) => setShop({ taxEnabled: v }, `ضريبة: ${v}`)} label={t("set.taxEnabled")} hint={`${t("set.tax")} · VAT`} />
+                <Toggle checked={shop.taxEnabled} onChange={(v) => setShop({ taxEnabled: v }, `ضريبة: ${v}`)} label={t("set.taxEnabled")} hint={`${t("set.tax")} · ${t("set.taxIncludedHint")}`} />
                 {shop.taxEnabled ? (
                   <Field className="mt-2" label={t("set.taxRate")}>
                     <Input value={String(shop.taxRate)} inputMode="decimal" className="tnum font-extrabold"
-                      onChange={(e) => setShop({ taxRate: Number(e.target.value.replace(/[^\d.]/g, "") || 0) }, "تعديل نسبة الضريبة")} />
+                      onChange={(e) => setShop({ taxRate: Number(decimalInput(e.target.value) || 0) }, "تعديل نسبة الضريبة")} />
                   </Field>
                 ) : null}
               </div>
@@ -253,7 +260,7 @@ export default function SettingsPage() {
 
           {/* live receipt preview */}
           <SectionCard icon="receipt" title={t("rcp.preview")} sub={t("rcp.live")}
-            action={<Button size="xs" variant="outline" icon="printer" onClick={() => window.print()}>{t("pos.print")}</Button>}>
+            action={<Button size="xs" variant="outline" icon="printer" onClick={() => printNow()}>{t("pos.print")}</Button>}>
             <div className="flex flex-col items-center gap-3">
               <div className={cx("w-full rounded-2xl bg-ink-100/70 p-3 dark:bg-black/30", shop.printWidth === "58" ? "receipt-58" : "receipt-80")}>
                 <div className="print-area mx-auto rounded-lg border border-dashed border-ink-300 bg-white p-3 font-mono text-[11px] leading-relaxed text-ink-900"
@@ -294,6 +301,8 @@ export default function SettingsPage() {
           </SectionCard>
 
           {/* sync & devices */}
+          <AiSection />
+
           <SectionCard icon="cloud" title={t("set.sync")} sub={`${t("set.devices")} · ${t("common.device")}`}>
             <div className="space-y-3">
               <div className="flex items-center gap-2.5 rounded-2xl border border-ink-100 p-3 dark:border-white/10">
@@ -318,18 +327,15 @@ export default function SettingsPage() {
                   <p className="text-[11px] font-extrabold text-ink-400">{t("auth.account")}</p>
                   <p dir="ltr" className="truncate text-start text-[13px] font-extrabold">{account?.email ?? "—"}</p>
                 </div>
-                <Button size="sm" variant="outline" icon="lock"
-                  onClick={() => { if (!pending.length || confirm(t("auth.signOutUnsent", { n: pending.length }))) void signOut(); }}>
-                  {t("auth.signOut")}
-                </Button>
+                <div className="shrink-0"><SignOutButton block={false} size="sm" /></div>
               </div>
-              <a href={STOREFRONT_URL} target="_blank" rel="noopener noreferrer"
+              <a href={storefrontUrl(shop)} target="_blank" rel="noopener noreferrer"
                 className="flex items-center gap-2.5 rounded-2xl border border-mint-200 bg-mint-50/60 p-3 transition hover:border-mint-400 dark:border-mint-500/25 dark:bg-mint-500/[0.07]">
                 <span className="grid size-11 shrink-0 place-items-center rounded-2xl bg-gradient-to-br from-brand-600 to-mint-500 text-white"><Icon name="globe" size={20} /></span>
                 <span className="min-w-0 flex-1">
                   <span className="block text-[13px] font-extrabold">{t("set.storefrontOpen")}</span>
                   <span className="block text-[11px] leading-relaxed font-bold text-ink-500 dark:text-ink-300">{t("set.storefrontSub")}</span>
-                  <span dir="ltr" className="tnum block truncate text-start text-[11px] font-bold text-brand-700 dark:text-brand-300">{STOREFRONT_URL.replace("https://", "")}</span>
+                  <span dir="ltr" className="tnum block truncate text-start text-[11px] font-bold text-brand-700 dark:text-brand-300">{storefrontUrl(shop).replace("https://", "")}</span>
                 </span>
               </a>
 

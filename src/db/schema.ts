@@ -7,7 +7,12 @@ import { pgTable, text, doublePrecision, boolean, jsonb, index } from "drizzle-o
  * phone / tablet / web / desktop using Last-Write-Wins on timestamps.
  */
 
-export type UnitConversion = { unit: string; factor: number; barcode?: string };
+/**
+ * A selling/buying unit of a product: `factor` base units in one of it (1 box = 5 kg).
+ * `price` is that unit's own selling price when it is not simply factor × base price
+ * (a 5 kg box of dates for 145 while 1 kg costs 45); `wholesale` likewise.
+ */
+export type UnitConversion = { unit: string; factor: number; barcode?: string; price?: number; wholesale?: number };
 export type Variant = { size?: string; color?: string; sku?: string; stock?: number };
 export type Perms = {
   seeCost: boolean;
@@ -17,6 +22,10 @@ export type Perms = {
   canRefund: boolean;
   canManageStock: boolean;
   canManageDebt: boolean;
+  /** receive goods from suppliers (purchases) and pay suppliers */
+  canPurchase?: boolean;
+  /** record shop expenses */
+  canExpense?: boolean;
 };
 
 export const shops = pgTable("shops", {

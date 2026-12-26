@@ -6,6 +6,7 @@
  * Plus a hardware barcode-scanner listener (USB/Bluetooth HID + scanner intents).
  */
 import { useEffect } from "react";
+import { preparePrint } from "@/lib/print";
 
 export type NativeBridge = {
   print?: (html?: string) => void;
@@ -55,6 +56,7 @@ export const isStandalone = (): boolean => {
 
 /** Prints through the native thermal-printer bridge when present, else the browser dialog. */
 export function nativePrint(html?: string): boolean {
+  preparePrint();
   const b = bridge();
   if (b?.print) {
     try { b.print(html); return true; } catch { /* fall through */ }

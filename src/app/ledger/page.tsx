@@ -117,7 +117,9 @@ export default function LedgerPage() {
                       </p>
                       <p className="tnum truncate text-[11px] font-bold text-ink-400">{r.phone ?? "—"} · {t("led.lastActivity")}: {totals.last ? date(totals.last) : "—"}</p>
                     </div>
-                    <Badge tone={r.balance > 0 ? (over ? "rose" : "amber") : "mint"}>{r.balance > 0 ? money(r.balance) : t("led.noDebt")}</Badge>
+                    <Badge tone={r.balance > 0 ? (over ? "rose" : "amber") : r.balance < 0 ? "indigo" : "mint"}>
+                      {r.balance > 0 ? money(r.balance) : r.balance < 0 ? `${t("led.advance")} ${money(-r.balance)}` : t("led.noDebt")}
+                    </Badge>
                   </div>
 
                   {limit > 0 ? (
