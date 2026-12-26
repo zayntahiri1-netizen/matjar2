@@ -2,27 +2,74 @@ rules_version = '2';
 
 // Who may read and change the shops' private data (website, Android app, desktop program).
 //
-// OWNER — the e-mail addresses in `owners`, once Firebase has confirmed that the inbox is theirs
-// (email_verified), so nobody can take the shop by signing up first with the owner's address.
-// The list is written at deploy time by scripts/termux-deploy.sh, so no address is kept in the
-// public repository: by default the Google account signed in to the Firebase CLI, or the
-// addresses in ADMIN_EMAILS="a@x.com,b@y.com" (remembered for later releases).
-// The placeholder below matches no account, so rules deployed without the script lock the shop.
+// STORES — every subscriber has his own store, stores/{uid} (uid = his account). The platform
+// owner's store keeps the id "main".
 //
-// WORKER — an account the owner created in the app (Staff page). It has a member document,
-// stores/main/members/{uid}, written by the owner only: shop, permissions, active.
+// PLATFORM OWNER — the e-mail addresses in `owners`, once Firebase has confirmed that the inbox is
+// theirs (email_verified), so nobody can take the platform by signing up first with the owner's
+// address. The list is written at deploy time by scripts/termux-deploy.sh, so no address is kept in
+// the public repository: by default the Google account signed in to the Firebase CLI, or the
+// addresses in ADMIN_EMAILS="a@x.com,b@y.com" (remembered for later releases). The placeholder
+// below matches no account, so rules deployed without the script lock the platform owner's store.
+// The platform owner's store is free; he manages the subscribers' accounts (tenants/*), never
+// their shops' data.
+//
+// SUBSCRIBER — any confirmed e-mail account owns stores/{its uid}. His store opens only while his
+// subscription is paid: tenants/{uid}.paidUntil is in the future (written by the payment server, or
+// by the platform owner), or the platform owner made it free; and it is not blocked.
+//
+// BILLING ROBOT — the payment server (Supabase Edge Function, supabase/functions/billing) signs in
+// with one Firebase account of its own. Its uid is written at deploy time by scripts/termux-deploy.sh,
+// like the owners. It may write the paid time of an account and the payment records (charges,
+// PayPal orders, capture index, payment links) — never a shop's data, never prices or other fields.
+// Before the first payment and after the last paid day nothing of the store can be read or written.
+//
+// WORKER — an account the store's owner created in the app (Staff page). It has a member document,
+// stores/{storeId}/members/{uid}, written by the owner only: shop, permissions, active.
 // A worker reads his own shop's catalogue (shops, categories, products, customers, suppliers)
 // and only the sales, purchases, payments, expenses, shifts and log lines he created himself
-// (field `by`). Nothing of another shop, nothing another worker did.
+// (field `by`). Nothing of another shop, nothing another worker did. He works while his store is paid.
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    function isOwner() {
+    function signedIn() {
+      return request.auth != null;
+    }
+    function verified() {
+      return request.auth.token.email_verified == true;
+    }
+
+    function isPlatformOwner() {
       let owners = ['owners-are-written-by-scripts-termux-deploy-sh'];
       return request.auth != null
         && request.auth.token.email is string
         && request.auth.token.email_verified == true
         && request.auth.token.email.lower() in owners;
+    }
+
+    function isBillingRobot() {
+      let robot = ['billing-robot-is-written-by-scripts-termux-deploy-sh'];
+      return request.auth != null && request.auth.uid in robot;
+    }
+
+    // the owner of a store: the platform owner for "main", the subscriber himself for stores/{his uid}
+    function ownsStore(storeId) {
+      return signedIn()
+        && ((storeId == 'main' && isPlatformOwner())
+          || (storeId != 'main' && request.auth.uid == storeId && verified()));
+    }
+
+    function tenantPath(storeId) {
+      return /databases/$(database)/documents/tenants/$(storeId);
+    }
+    // the store may be used now: the platform owner's store always; a subscriber's while paid (or free), not blocked
+    function storeActive(storeId) {
+      return storeId == 'main'
+        || (exists(tenantPath(storeId))
+          && get(tenantPath(storeId)).data.get('blocked', false) != true
+          && (get(tenantPath(storeId)).data.get('free', false) == true
+            || (get(tenantPath(storeId)).data.get('paidUntil', null) is timestamp
+              && get(tenantPath(storeId)).data.paidUntil > request.time)));
     }
 
     function memberPath(storeId) {
@@ -44,9 +91,9 @@ service cloud.firestore {
     function ownEntity(entity) {
       return entity in ['sales', 'saleItems', 'purchases', 'purchaseItems', 'payments', 'expenses', 'shifts', 'audit'];
     }
-    // his shop's catalogue and parties
+    // his shop's catalogue and parties, and its next-visit coupons (any seller may take one)
     function shopEntity(entity) {
-      return entity in ['shops', 'categories', 'products', 'customers', 'suppliers'];
+      return entity in ['shops', 'categories', 'products', 'customers', 'suppliers', 'coupons'];
     }
 
     function workerMayRead(storeId, entity) {
@@ -81,13 +128,38 @@ service cloud.firestore {
         || (hasPerm(storeId, 'canPurchase') && keys.hasOnly(['stock', 'purchasedQty', 'costPrice', 'updatedAt', '_ts']));
     }
 
+    // a coupon printed on one of his own invoices: his, in his shop, and not taken by anybody else
+    // (offline, the same device may earn it and use or cancel it before it reaches the cloud)
+    function couponCreate(storeId) {
+      return inMyShop(storeId)
+        && request.resource.data.by == request.auth.uid
+        && (request.resource.data.get('usedBy', null) == null || request.resource.data.get('usedByUid', null) == request.auth.uid)
+        && !deleting();
+    }
+    // what a worker may change on a coupon: take a free one for his sale, free one he took
+    // (he voided that sale), or cancel one his own invoice earned (he voided or returned it).
+    // Nothing else of a coupon changes, and nobody takes one already taken.
+    function couponUpdate(storeId) {
+      let keys = request.resource.data.diff(resource.data).affectedKeys();
+      let useKeys = ['usedBy', 'usedInvoice', 'usedAt', 'usedByUid', 'updatedAt', '_ts'];
+      return inMyShop(storeId) && !deleting() && (
+        (keys.hasOnly(useKeys) && resource.data.get('usedBy', null) == null && resource.data.get('voided', false) == false
+          && request.resource.data.usedBy != null && request.resource.data.usedByUid == request.auth.uid)
+        || (keys.hasOnly(useKeys) && resource.data.get('usedByUid', null) == request.auth.uid
+          && request.resource.data.get('usedBy', null) == null && request.resource.data.get('usedByUid', null) == null)
+        || (keys.hasOnly(['voided', 'updatedAt', '_ts']) && resource.data.get('by', '') == request.auth.uid
+          && request.resource.data.voided == true)
+      );
+    }
+
     function workerMayCreate(storeId, entity, docId) {
       return (ownEntity(entity) && ownRowAllowed(storeId, entity))
         || (entity == 'customers' && inMyShop(storeId))
         || (entity == 'suppliers' && inMyShop(storeId) && (hasPerm(storeId, 'canPurchase') || hasPerm(storeId, 'canManageDebt')))
         || (entity == 'products' && inMyShop(storeId)
             && (hasPerm(storeId, 'canManageStock') || isOpenItem(request.resource.data.get('categoryId', ''))))
-        || (entity == 'categories' && inMyShop(storeId) && (hasPerm(storeId, 'canManageStock') || isOpenItem(docId)));
+        || (entity == 'categories' && inMyShop(storeId) && (hasPerm(storeId, 'canManageStock') || isOpenItem(docId)))
+        || (entity == 'coupons' && couponCreate(storeId));
     }
 
     function workerMayUpdate(storeId, entity) {
@@ -100,42 +172,113 @@ service cloud.firestore {
               && (hasPerm(storeId, 'canPurchase') || hasPerm(storeId, 'canManageDebt')))
           || (entity == 'products' && inMyShop(storeId) && (hasPerm(storeId, 'canManageStock') || stockOnly(storeId)))
           || (entity == 'categories' && inMyShop(storeId) && hasPerm(storeId, 'canManageStock'))
+          || (entity == 'coupons' && couponUpdate(storeId))
         );
     }
 
-    // stores/main: the business marker (workers read it to know the store exists)
+    // stores/{storeId}: the business marker (workers read it to know the store exists)
     match /stores/{storeId} {
-      allow read: if isOwner() || isMember(storeId);
-      allow write: if isOwner();
+      allow read: if (ownsStore(storeId) || isMember(storeId)) && storeActive(storeId);
+      allow write: if ownsStore(storeId) && storeActive(storeId);
 
       // every list of the shops: products, sales, customers, debts…
       match /{entity}/{docId} {
-        allow read: if isOwner() && entity != '_batches' && entity != 'members'
-          || (entity != '_batches' && entity != 'members' && isMember(storeId) && workerMayRead(storeId, entity));
-        allow create: if isOwner() && entity != '_batches'
-          || (entity != '_batches' && entity != 'members' && isMember(storeId) && workerMayCreate(storeId, entity, docId));
-        allow update: if isOwner() && entity != '_batches'
-          || (entity != '_batches' && entity != 'members' && isMember(storeId) && workerMayUpdate(storeId, entity));
-        allow delete: if isOwner() && entity != '_batches';
+        allow read: if entity != '_batches' && entity != 'members' && storeActive(storeId)
+          && (ownsStore(storeId) || (isMember(storeId) && workerMayRead(storeId, entity)));
+        allow create: if entity != '_batches' && storeActive(storeId)
+          && (ownsStore(storeId) || (entity != 'members' && isMember(storeId) && workerMayCreate(storeId, entity, docId)));
+        allow update: if entity != '_batches' && storeActive(storeId)
+          && (ownsStore(storeId) || (entity != 'members' && isMember(storeId) && workerMayUpdate(storeId, entity)));
+        allow delete: if entity != '_batches' && ownsStore(storeId) && storeActive(storeId);
       }
 
-      // worker accounts: the owner writes them, a worker reads his own
+      // worker accounts: the owner writes them, a worker reads his own (also when the store is not paid)
       match /members/{uid} {
-        allow read: if isOwner() || (request.auth != null && request.auth.uid == uid);
-        allow write: if isOwner();
+        allow read: if ownsStore(storeId) || (request.auth != null && request.auth.uid == uid);
+        allow write: if ownsStore(storeId) && storeActive(storeId);
       }
 
       // sync receipts: created once and never overwritten, so a replayed batch is refused as a whole
       match /_batches/{batchId} {
-        allow read, create: if isOwner() || isMember(storeId);
+        allow read, create: if (ownsStore(storeId) || isMember(storeId)) && storeActive(storeId);
         allow update, delete: if false;
       }
     }
 
-    // public storefront of each shop: names, selling prices and availability only — readable by everyone
+    // a subscriber's account: created by himself at his first sign-in (without any subscription field);
+    // the subscription fields are written by the payment server (the billing robot) and by the platform owner only
+    match /tenants/{tenantId} {
+      allow get: if signedIn() && (request.auth.uid == tenantId || isPlatformOwner() || isMember(tenantId) || isBillingRobot());
+      allow list: if isPlatformOwner();
+      allow create: if signedIn() && request.auth.uid == tenantId && verified()
+        && request.resource.data.keys().hasOnly(['ownerUid', 'email', 'code', 'createdAt', 'name', 'phone', 'city', 'lang'])
+        && request.resource.data.ownerUid == request.auth.uid
+        && request.resource.data.email == request.auth.token.email
+        && request.resource.data.code is string
+        && getAfter(/databases/$(database)/documents/storeCodes/$(request.resource.data.code)).data.storeId == tenantId;
+      allow update: if isPlatformOwner()
+        || (isBillingRobot()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['paidUntil', 'firstPaidAt', 'lastPaidAt', 'paidCount', 'paidTotal', 'updatedAt']))
+        || (signedIn() && request.auth.uid == tenantId
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'phone', 'city', 'lang', 'updatedAt']));
+      allow delete: if isPlatformOwner();
+
+      // one line per payment (PayPal, or cash recorded by the platform owner)
+      match /charges/{chargeId} {
+        allow read: if signedIn() && (request.auth.uid == tenantId || isPlatformOwner() || isBillingRobot());
+        allow write: if isPlatformOwner();
+        allow create: if isBillingRobot();
+        // a refund marks the payment line, nothing else of it changes
+        allow update: if isBillingRobot()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'refundedAt']);
+      }
+      // PayPal orders: the payment server's own bookkeeping
+      match /orders/{orderId} {
+        allow read: if isPlatformOwner() || isBillingRobot();
+        allow create, update: if isBillingRobot();
+        allow delete: if false;
+      }
+    }
+
+    // PayPal capture → the account it paid (so a refund finds its month); the payment server only
+    match /captures/{captureId} {
+      allow read, create, update: if isBillingRobot();
+      allow delete: if false;
+    }
+
+    // 24-hour payment links of the Android and Windows apps (kept under the link's hash); the payment server only
+    match /checkouts/{hash} {
+      allow read, create: if isBillingRobot();
+      allow update, delete: if false;
+    }
+
+    // store codes for the workers' sign-in (6 letters/digits; "main" is the platform owner's store)
+    match /storeCodes/{code} {
+      allow get: if signedIn();
+      allow create: if signedIn() && verified()
+        && request.resource.data.storeId == request.auth.uid
+        && code.matches('^[a-z0-9]{6}$')
+        && request.resource.data.keys().hasOnly(['storeId', 'createdAt']);
+      allow update, delete: if false;
+    }
+
+    // prices and the support contact, shown on the store page and in the app
+    match /platform/{docId} {
+      allow read: if true;
+      allow write: if isPlatformOwner();
+    }
+
+    // public storefront of each shop: names, selling prices and availability only — readable by everyone.
+    // storeId = the store it belongs to (documents without it are the platform owner's, from before subscriptions)
     match /storefront/{publicId} {
       allow read: if true;
-      allow write: if isOwner();
+      allow create: if ownsStore(request.resource.data.get('storeId', 'main'))
+        && storeActive(request.resource.data.get('storeId', 'main'))
+        && (publicId != 'main' || request.resource.data.get('storeId', 'main') == 'main');
+      allow update: if ownsStore(resource.data.get('storeId', 'main'))
+        && storeActive(resource.data.get('storeId', 'main'))
+        && request.resource.data.get('storeId', 'main') == resource.data.get('storeId', 'main');
+      allow delete: if ownsStore(resource.data.get('storeId', 'main'));
     }
   }
 }

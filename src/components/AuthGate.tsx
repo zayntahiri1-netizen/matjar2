@@ -11,6 +11,9 @@ import { authErrorKey, parseEmailAction, useAuth, type EmailAction } from "@/lib
 import { useI18n } from "@/lib/i18n";
 import { LANGS } from "@/lib/i18n/dict";
 import { useStore } from "@/lib/store";
+import { useTenant } from "@/lib/tenant";
+import { MAIN_STORE, isStoreCode, normalizeStoreCode } from "@/lib/tenancy";
+import { BillingWindows, useCount, useMad } from "./Billing";
 import { Logo } from "./Logo";
 import { Button, Field, Icon, cx } from "./ui";
 
@@ -20,6 +23,7 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
   const path = usePathname();
   const auth = useAuth();
   const store = useStore();
+  const tenant = useTenant();
   // a link from one of Firebase's e-mails opens the app with ?mode=…&oobCode=… (read after hydration)
   const search = useSyncExternalStore(noSubscribe, () => window.location.search, () => "");
   const action = useMemo(() => parseEmailAction(search), [search]);
@@ -29,6 +33,8 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
   const current = pasted ?? (actionDone ? null : action);
 
   if (path === "/store" || path === "/store/") return <>{children}</>;
+  // the payment page opens from a link (the Android/Windows apps) and signs in by itself
+  if (path === "/subscribe" || path.startsWith("/subscribe/")) return <>{children}</>;
   if (current) {
     return (
       <EmailActionScreen
@@ -44,18 +50,31 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
   }
   if (!auth.ready) return <GateLoading />;
   if (!auth.user) return <LoginScreen onLink={setPasted} />;
+  if (!auth.user.worker && !auth.user.verified) return <VerifyScreen onLink={setPasted} />;
+  // which store this account works in (asked once, then kept on the device)
+  if (tenant.state === "resolving" || tenant.state === "signed-out") return <GateLoading />;
+  if (tenant.state === "need-online") return <NeedOnlineScreen />;
+  if (tenant.state === "no-store") return <NoStoreScreen />;
+  if (tenant.state === "error") return <NeedOnlineScreen error={tenant.error} />;
+  const b = tenant.billing.kind;
+  if (b === "unknown") return <GateLoading />;
   if (auth.user.worker) {
-    // a worker account: no e-mail to confirm; the owner's member document decides
+    // a worker works while his store is paid; the owner's member document decides the rest
+    if (b === "expired" || b === "blocked" || b === "preview") return <LockScreen worker />;
     if (store.memberState === "loading") return <GateLoading />;
     if (store.memberState === "missing" || store.memberState === "inactive") return <WorkerBlockedScreen state={store.memberState} />;
     if (store.access === "denied") return <WorkerBlockedScreen state="denied" />;
     if (store.setup === "choose") return <WorkerBlockedScreen state="missing" />;
-    return <>{children}</>;
+    return <>{children}<BillingWindows /></>;
   }
-  if (!auth.user.verified) return <VerifyScreen onLink={setPasted} />;
-  if (store.access === "denied") return <DeniedScreen />;
+  // the paid month is over (or the account was stopped): the system stops completely
+  if (b === "expired" || b === "blocked") return <LockScreen />;
+  // never paid: the app with sample data, nothing can be changed
+  if (b === "preview") return <>{children}<BillingWindows /></>;
+  // a subscriber's own store refused by the cloud: his subscription, as the server sees it (never the platform's owner list)
+  if (store.access === "denied") return tenant.role === "owner" ? <LockScreen denied /> : <DeniedScreen />;
   if (store.setup === "choose") return <SetupScreen />;
-  return <>{children}</>;
+  return <>{children}<BillingWindows /></>;
 }
 
 /* ─────────────────────────── frame ─────────────────────────── */
@@ -123,6 +142,9 @@ function LoginScreen({ onLink }: { onLink: (a: EmailAction) => void }) {
   const [mode, setMode] = useState<"in" | "up">("in");
   const [email, setEmail] = useState("");
   const [username, setUsername] = useState("");
+  const [storeCode, setStoreCode] = useState(() => {
+    try { return localStorage.getItem("tahiro.storeCode.v1") ?? ""; } catch { return ""; }
+  });
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -143,8 +165,12 @@ function LoginScreen({ onLink }: { onLink: (a: EmailAction) => void }) {
     setInfo(null);
     setBusy(true);
     try {
-      if (who === "worker") await auth.signInWorker(username, password);
-      else if (mode === "in") await auth.signIn(email, password);
+      if (who === "worker") {
+        const code = normalizeStoreCode(storeCode);
+        if (!isStoreCode(code)) { setError(t("wk.err.storeCode")); return; }
+        await auth.signInWorker(username, password, code);
+        try { localStorage.setItem("tahiro.storeCode.v1", code); } catch { /* ignore */ }
+      } else if (mode === "in") await auth.signIn(email, password);
       else await auth.signUp(email, password);
     } catch (err) {
       setError(t(authErrorKey(err)));
@@ -188,10 +214,16 @@ function LoginScreen({ onLink }: { onLink: (a: EmailAction) => void }) {
           </p>
         ) : null}
         {who === "worker" ? (
-          <Field label={<span className="text-ink-200">{t("wk.username")}</span>}>
-            <GateInput dir="ltr" autoComplete="username" autoCapitalize="off" spellCheck={false} required value={username}
-              onChange={(e) => setUsername(e.target.value)} placeholder="ali" />
-          </Field>
+          <>
+            <Field label={<span className="text-ink-200">{t("wk.storeCode")}</span>} hint={<span className="text-ink-400">{t("wk.storeCodeHint")}</span>}>
+              <GateInput dir="ltr" autoComplete="organization" autoCapitalize="off" spellCheck={false} required value={storeCode} maxLength={12}
+                onChange={(e) => setStoreCode(e.target.value)} placeholder="k7q39p" className="tracking-[0.2em]" />
+            </Field>
+            <Field label={<span className="text-ink-200">{t("wk.username")}</span>}>
+              <GateInput dir="ltr" autoComplete="username" autoCapitalize="off" spellCheck={false} required value={username}
+                onChange={(e) => setUsername(e.target.value)} placeholder="ali" />
+            </Field>
+          </>
         ) : (
           <Field label={<span className="text-ink-200">{t("auth.email")}</span>}>
             <GateInput type="email" dir="ltr" autoComplete="email" inputMode="email" required value={email}
@@ -540,5 +572,129 @@ function DeniedScreen() {
         </Button>
       </div>
     </GateFrame>
+  );
+}
+
+/* ─────────────────────────── the subscription stopped the system ─────────────────────────── */
+
+/** WhatsApp link to the platform's support number (when the platform owner set one). */
+function SupportLink() {
+  const { t } = useI18n();
+  const tenant = useTenant();
+  const n = tenant.config.whatsapp;
+  if (!n && !tenant.config.supportEmail) return null;
+  return (
+    <a href={n ? `https://wa.me/${n}` : `mailto:${tenant.config.supportEmail}`} target="_blank" rel="noopener noreferrer"
+      className="flex items-center justify-center gap-2 rounded-xl border border-emerald-400/30 bg-emerald-500/10 px-3 py-2.5 text-[12.5px] font-extrabold text-emerald-200 transition hover:bg-emerald-500/20">
+      <Icon name={n ? "whatsapp" : "send"} size={16} /> {t("bill.support")}
+    </a>
+  );
+}
+
+function LockScreen({ worker = false, denied = false }: { worker?: boolean; denied?: boolean }) {
+  const { t, date } = useI18n();
+  const store = useStore();
+  const tenant = useTenant();
+  const mad = useMad();
+  const count = useCount();
+  const [busy, setBusy] = useState<"pay" | "check" | "out" | null>(null);
+  const b = tenant.billing;
+  const blocked = b.kind === "blocked";
+  const title = worker ? t("bill.lock.workerTitle") : denied ? t("bill.lock.deniedTitle") : blocked ? t("bill.lock.blockedTitle") : t("bill.lock.expiredTitle");
+  const sub = worker ? t("bill.lock.workerSub")
+    : denied ? t("bill.lock.deniedSub")
+    : blocked ? t("bill.lock.blockedSub")
+    : t("bill.lock.expiredSub", { date: b.kind === "expired" ? date(new Date(b.until).toISOString(), "full") : "—" });
+  return (
+    <GateFrame>
+      <div className="space-y-3.5">
+        <span className="grid size-12 place-items-center rounded-2xl bg-rose-500/15 text-rose-300"><Icon name="lock" size={22} /></span>
+        <h1 className="text-xl font-extrabold">{title}</h1>
+        <p className="text-[12.5px] leading-relaxed font-bold text-ink-300">{sub}</p>
+        {!worker && !blocked ? (
+          <>
+            <p className="flex items-start gap-2 rounded-xl bg-mint-500/10 p-2.5 text-[12px] font-bold text-mint-200">
+              <Icon name="shield" size={15} className="mt-0.5 shrink-0" /> {t("bill.lock.safe")}
+            </p>
+            <Button size="lg" block icon="card" loading={busy === "pay"}
+              onClick={() => { setBusy("pay"); void tenant.openPayment().finally(() => setTimeout(() => setBusy(null), 4000)); }}>
+              {t("bill.lock.pay", { price: mad(tenant.config.monthlyMad) })}
+            </Button>
+            <button type="button" disabled={busy === "check"}
+              onClick={() => {
+                setBusy("check");
+                // after a refusal the page starts again, so the store connects once more with what the server says now
+                void tenant.refresh().finally(() => { if (denied) window.location.reload(); else setTimeout(() => setBusy(null), 1500); });
+              }}
+              className="flex h-11 w-full items-center justify-center gap-2 rounded-2xl border border-white/15 bg-white/[0.06] text-[13.5px] font-extrabold text-white transition hover:bg-white/12 disabled:opacity-60">
+              <Icon name="refresh" size={16} className={busy === "check" ? "anim-spin" : ""} /> {t("bill.lock.check")}
+            </button>
+          </>
+        ) : null}
+        {store.pending.length ? (
+          <p className="rounded-xl bg-amber-500/15 p-2.5 text-[11.5px] font-bold text-amber-200">{t("bill.lock.pending", { changes: count("changes", store.pending.length) })}</p>
+        ) : null}
+        <SupportLink />
+        <Button size="md" block variant="outline" loading={busy === "out"} icon="logout"
+          onClick={() => { setBusy("out"); void store.signOut({ force: true }).finally(() => setBusy(null)); }}>
+          {t("auth.signOut")}
+        </Button>
+      </div>
+    </GateFrame>
+  );
+}
+
+/** First sign-in on this device without internet: the store's address is not known yet. */
+function NeedOnlineScreen({ error }: { error?: string | null }) {
+  const { t } = useI18n();
+  const store = useStore();
+  const tenant = useTenant();
+  const [busy, setBusy] = useState(false);
+  return (
+    <GateFrame>
+      <div className="space-y-3.5">
+        <span className="grid size-11 place-items-center rounded-2xl bg-amber-500/15 text-amber-300"><Icon name="wifiOff" size={20} /></span>
+        <h1 className="text-lg font-extrabold">{t("bill.online.title")}</h1>
+        <p className="text-[12px] leading-relaxed font-bold text-ink-300">{t("bill.online.sub")}</p>
+        {error ? <p dir="ltr" className="rounded-lg bg-ink-950/60 px-2 py-1 text-center text-[10.5px] font-bold text-ink-400">{error}</p> : null}
+        <Button size="lg" block icon="refresh" loading={busy} onClick={() => { setBusy(true); void tenant.refresh().finally(() => setTimeout(() => setBusy(false), 1500)); }}>
+          {t("bill.online.retry")}
+        </Button>
+        <Button size="md" block variant="outline" icon="logout" onClick={() => void store.signOut({ force: true })}>{t("auth.signOut")}</Button>
+      </div>
+    </GateFrame>
+  );
+}
+
+/** A worker account whose store code does not exist. */
+function NoStoreScreen() {
+  const { t } = useI18n();
+  const store = useStore();
+  return (
+    <GateFrame>
+      <div className="space-y-3.5">
+        <span className="grid size-11 place-items-center rounded-2xl bg-rose-500/15 text-rose-300"><Icon name="store" size={20} /></span>
+        <h1 className="text-lg font-extrabold">{t("bill.noStore.title")}</h1>
+        <p className="text-[12px] leading-relaxed font-bold text-ink-300">{t("bill.noStore.sub")}</p>
+        <Button size="md" block variant="outline" icon="logout" onClick={() => void store.signOut({ force: true })}>{t("auth.signOut")}</Button>
+      </div>
+    </GateFrame>
+  );
+}
+
+/** Store code shown to the owner (Staff page): what his workers type at sign-in. */
+export function StoreCodeCard() {
+  const { t } = useI18n();
+  const tenant = useTenant();
+  const code = tenant.code ?? MAIN_STORE;
+  return (
+    <div className="flex flex-wrap items-center gap-3 rounded-2xl border border-brand-200 bg-brand-50/70 p-3 dark:border-brand-500/25 dark:bg-brand-500/10">
+      <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-white text-brand-700 shadow-sm dark:bg-ink-900 dark:text-brand-300"><Icon name="key" size={18} /></span>
+      <div className="min-w-0 flex-1">
+        <p className="text-[12.5px] font-extrabold text-ink-900 dark:text-white">{t("wk.storeCodeTitle")}</p>
+        <p className="text-[11px] font-bold text-ink-500 dark:text-ink-300">{t("wk.storeCodeSub")}</p>
+      </div>
+      <p dir="ltr" className="tnum rounded-xl bg-white px-3 py-1.5 text-lg font-black tracking-[0.25em] text-brand-700 shadow-sm dark:bg-ink-900 dark:text-brand-300">{code}</p>
+    </div>
   );
 }

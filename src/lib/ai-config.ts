@@ -7,7 +7,8 @@
  *                (App Check is enforced for AI Logic since November 2026). It is public by design.
  */
 import { doc, getDoc, setDoc } from "firebase/firestore";
-import { STORE_ID, fb } from "@/lib/firebase";
+import { fb } from "@/lib/firebase";
+import { currentStoreId } from "@/lib/tenancy";
 
 export type AiConfig = { appCheckKey: string | null };
 
@@ -30,7 +31,7 @@ function cache(c: AiConfig) {
 /** Reads the settings from the cloud (falls back to the copy on this device when offline). */
 export async function loadAiConfig(): Promise<AiConfig> {
   try {
-    const s = await getDoc(doc(fb().db, "stores", STORE_ID));
+    const s = await getDoc(doc(fb().db, "stores", currentStoreId()));
     const ai = (s.exists() ? (s.data().ai as Partial<AiConfig> | undefined) : undefined) ?? {};
     const c = { appCheckKey: typeof ai.appCheckKey === "string" && ai.appCheckKey.trim() ? ai.appCheckKey.trim() : null };
     cache(c);
@@ -43,6 +44,6 @@ export async function loadAiConfig(): Promise<AiConfig> {
 /** Owner only (the rules refuse anyone else), needs internet. */
 export async function saveAiConfig(c: AiConfig): Promise<void> {
   const clean = { appCheckKey: c.appCheckKey?.trim() || null };
-  await setDoc(doc(fb().db, "stores", STORE_ID), { ai: clean }, { merge: true });
+  await setDoc(doc(fb().db, "stores", currentStoreId()), { ai: clean }, { merge: true });
   cache(clean);
 }

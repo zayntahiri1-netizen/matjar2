@@ -10,7 +10,7 @@ export type IconName =
   | "arrowUp" | "arrowDown" | "menu" | "pin" | "receipt" | "scale" | "tag" | "calendar" | "phone"
   | "tablet" | "desktop" | "user" | "wallet" | "bank" | "percent" | "layers" | "sparkle" | "lock"
   | "eye" | "eyeOff" | "refresh" | "send" | "grid" | "list" | "camera" | "more" | "flame" | "trend"
-  | "logout" | "store" | "image" | "key";
+  | "logout" | "store" | "image" | "key" | "keyboard" | "crown" | "play" | "star" | "whatsapp";
 
 const P: Record<IconName, string> = {
   dashboard: "M3 13h8V3H3v10Zm10 8h8V11h-8v10ZM3 21h8v-6H3v6Zm10-12h8V3h-8v6Z",
@@ -66,6 +66,11 @@ const P: Record<IconName, string> = {
   layers: "m12 3 9 5-9 5-9-5 9-5Zm9 9-9 5-9-5m18 4.5-9 5-9-5",
   sparkle: "m12 3 1.9 5.4L19.5 10l-5.6 1.6L12 17l-1.9-5.4L4.5 10l5.6-1.6L12 3Zm7 10 .9 2.4 2.6.9-2.6.9-.9 2.4-.9-2.4-2.6-.9 2.6-.9.9-2.4Z",
   lock: "M6 11h12v10H6V11Zm3 0V7.5a3 3 0 0 1 6 0V11M12 15v3",
+  keyboard: "M3 6h18v12H3V6Zm4 3h.01M10 9h.01M13 9h.01M16 9h.01M7 12h.01M10 12h.01M13 12h.01M16 12h.01M8 15h8",
+  crown: "M3 18h18M4 16 3 7l5 4 4-6 4 6 5-4-1 9H4Z",
+  play: "M7 4.5v15l12-7.5-12-7.5Z",
+  star: "m12 3 2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1-4.4-4.3 6.1-.9L12 3Z",
+  whatsapp: "M4 20l1.2-3.6A8 8 0 1 1 8 19.2L4 20Zm5-11.5c0 3.5 3 6.5 6.5 6.5l1.2-1.6-2-1-1 .9c-1-.4-2.6-2-3-3l.9-1-1-2L9 8.5Z",
   eye: "M2 12s3.8-6.5 10-6.5S22 12 22 12s-3.8 6.5-10 6.5S2 12 2 12Zm10 2.8a2.8 2.8 0 1 0 0-5.6 2.8 2.8 0 0 0 0 5.6Z",
   eyeOff: "M4 4l16 16M9.9 5.9A9.8 9.8 0 0 1 12 5.5c6.2 0 10 6.5 10 6.5a17 17 0 0 1-3.2 4M6.3 8.2A17 17 0 0 0 2 12s3.8 6.5 10 6.5c1.3 0 2.5-.3 3.5-.7M10 10a2.8 2.8 0 0 0 4 4",
   refresh: "M21 12a9 9 0 1 1-3-6.7M21 4v5h-5",

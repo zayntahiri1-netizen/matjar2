@@ -14,16 +14,17 @@
  */
 import type { Category, Lists, Product, Shop, Snapshot } from "@/lib/types";
 import { isOpenCategory } from "@/lib/metrics";
+import { homePublicId } from "@/lib/tenancy";
 
 export const LIST_KEYS = [
   "shops", "staff", "categories", "products", "customers", "suppliers", "sales", "saleItems",
-  "purchases", "purchaseItems", "payments", "expenses", "shifts", "audit",
+  "purchases", "purchaseItems", "payments", "expenses", "shifts", "audit", "coupons",
 ] as const satisfies readonly (keyof Lists)[];
 
 export function emptyLists(): Lists {
   return {
     shops: [], staff: [], categories: [], products: [], customers: [], suppliers: [], sales: [], saleItems: [],
-    purchases: [], purchaseItems: [], payments: [], expenses: [], shifts: [], audit: [],
+    purchases: [], purchaseItems: [], payments: [], expenses: [], shifts: [], audit: [], coupons: [],
   };
 }
 
@@ -31,7 +32,7 @@ export function emptyLists(): Lists {
 export function activeShops(L: Pick<Lists, "shops">): Shop[] {
   return [...L.shops].filter((s) => s.active !== false).sort((a, b) => order(a) - order(b));
 }
-const order = (s: Shop) => (s.publicId === "main" || !s.publicId ? 0 : 1) * 1e15 + (s.createdAt ? Date.parse(s.createdAt) || 0 : 0);
+const order = (s: Shop) => (s.publicId === "main" || s.publicId === homePublicId() || !s.publicId ? 0 : 1) * 1e15 + (s.createdAt ? Date.parse(s.createdAt) || 0 : 0);
 
 /** The original shop: rows written before multi-shop support (without shopId) belong to it. */
 export function homeShopId(L: Pick<Lists, "shops">): string | null {
@@ -39,8 +40,8 @@ export function homeShopId(L: Pick<Lists, "shops">): string | null {
   return all[0]?.id ?? null;
 }
 
-/** Id of the shop's public storefront document (storefront/{publicId}); the first shop keeps "main". */
-export const publicIdOf = (shop: Pick<Shop, "publicId">) => shop.publicId || "main";
+/** Id of the shop's public storefront document (storefront/{publicId}); the first shop keeps "main" (the store code in a subscriber's store). */
+export const publicIdOf = (shop: Pick<Shop, "publicId">) => shop.publicId || homePublicId();
 
 const rowShop = (row: { shopId?: string | null }, home: string | null) => row.shopId || home;
 
@@ -59,7 +60,7 @@ export function viewOf(L: Lists, shopId: string | null): Snapshot | null {
     categories: mine(L.categories), products: mine(L.products), customers: mine(L.customers),
     suppliers: mine(L.suppliers), sales: mine(L.sales), saleItems: mine(L.saleItems),
     purchases: mine(L.purchases), purchaseItems: mine(L.purchaseItems), payments: mine(L.payments),
-    expenses: mine(L.expenses), shifts: mine(L.shifts), audit: mine(L.audit),
+    expenses: mine(L.expenses), shifts: mine(L.shifts), audit: mine(L.audit), coupons: mine(L.coupons),
   };
 }
 

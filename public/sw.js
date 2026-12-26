@@ -4,7 +4,7 @@
  * Shop data no longer goes through this origin: it syncs with Firestore
  * (firestore.googleapis.com), which this worker never intercepts, and the app
  * keeps its own offline copy in IndexedDB. */
-const VERSION = "tahiro-v2.0.0";
+const VERSION = "tahiro-v2.1.0";
 const SHELL = `${VERSION}-shell`;
 const RUNTIME = `${VERSION}-runtime`;
 const IMAGES = `${VERSION}-images`;
@@ -12,6 +12,9 @@ const IMAGES = `${VERSION}-images`;
 const APP_SHELL = [
   "/",
   "/store",
+  "/store/fr",
+  "/store/en",
+  "/subscribe",
   "/pos",
   "/inventory",
   "/ledger",
@@ -23,6 +26,8 @@ const APP_SHELL = [
   "/settings",
   "/audit",
   "/recall",
+  "/shops",
+  "/invoice",
   "/manifest.webmanifest",
   "/icon.svg",
   "/icons/icon-192.png",
@@ -60,6 +65,10 @@ self.addEventListener("fetch", (event) => {
 
   // Firebase Hosting reserved paths are always live
   if (sameOrigin && url.pathname.startsWith("/__/")) return;
+
+  // the store page's videos and pictures: the browser's own cache (and video seeking) handles them
+  if (sameOrigin && url.pathname.startsWith("/media/")) return;
+  if (req.headers.has("range")) return;
 
   // immutable build assets: cache first
   if (sameOrigin && url.pathname.startsWith("/_next/static/")) {

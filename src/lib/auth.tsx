@@ -8,8 +8,8 @@
  */
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import {
-  applyActionCode, checkActionCode, confirmPasswordReset, createUserWithEmailAndPassword, onAuthStateChanged,
-  sendEmailVerification, sendPasswordResetEmail, signInWithEmailAndPassword, signOut as fbSignOut, type User,
+  EmailAuthProvider, applyActionCode, checkActionCode, confirmPasswordReset, createUserWithEmailAndPassword, onAuthStateChanged,
+  reauthenticateWithCredential, sendEmailVerification, sendPasswordResetEmail, signInWithEmailAndPassword, signOut as fbSignOut, type User,
 } from "firebase/auth";
 import { ADMIN_URL, fb } from "@/lib/firebase";
 import { useI18n } from "@/lib/i18n";
@@ -83,10 +83,17 @@ export type AuthApi = {
   ready: boolean;
   user: AuthUser | null;
   signIn: (email: string, password: string) => Promise<void>;
-  /** a worker signs in with the user name the owner gave him */
-  signInWorker: (username: string, password: string) => Promise<void>;
+  /** a worker signs in with the user name the owner gave him and his store's code */
+  signInWorker: (username: string, password: string, storeCode: string) => Promise<void>;
   /** the signed-in account changes its own password */
   changePassword: (current: string, next: string) => Promise<void>;
+  /**
+   * Proves that the person at the screen is the owner: the owner account's password is checked
+   * again with Firebase. Asked before anything that replaces all data (wipe, demo, restore), so
+   * a seller using the owner's signed-in device cannot do it. Throws auth/wrong-password,
+   * auth/invalid-credential, auth/too-many-requests, auth/network-request-failed or not-owner.
+   */
+  confirmOwnerPassword: (password: string) => Promise<void>;
   signUp: (email: string, password: string) => Promise<void>;
   resetPassword: (email: string) => Promise<void>;
   /** Sends the confirmation e-mail again. */
@@ -125,13 +132,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const signIn = useCallback(async (email: string, password: string) => {
     await signInWithEmailAndPassword(fb().auth, email.trim(), password);
   }, []);
-  const signInWorker = useCallback(async (username: string, password: string) => {
-    await signInWithEmailAndPassword(fb().auth, workerEmail(username), password);
+  const signInWorker = useCallback(async (username: string, password: string, storeCode: string) => {
+    await signInWithEmailAndPassword(fb().auth, workerEmail(username, storeCode), password);
   }, []);
   const changePassword = useCallback(async (current: string, next: string) => {
     const u = fb().auth.currentUser;
     if (!u) throw Object.assign(new Error("signed out"), { code: "auth/user-not-found" });
     await changeOwnPassword(u, current, next);
+  }, []);
+  const confirmOwnerPassword = useCallback(async (password: string) => {
+    const u = fb().auth.currentUser;
+    if (!u || !u.email || isWorkerEmail(u.email)) throw Object.assign(new Error("not the owner"), { code: "not-owner" });
+    await reauthenticateWithCredential(u, EmailAuthProvider.credential(u.email, password));
   }, []);
   const signUp = useCallback(async (email: string, password: string) => {
     const cred = await createUserWithEmailAndPassword(fb().auth, email.trim(), password);
@@ -179,8 +191,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const value = useMemo<AuthApi>(
-    () => ({ ready, user, signIn, signInWorker, changePassword, signUp, resetPassword, resendConfirmation, refresh, inspectEmailCode, applyEmailCode, setNewPassword, signOut }),
-    [ready, user, signIn, signInWorker, changePassword, signUp, resetPassword, resendConfirmation, refresh, inspectEmailCode, applyEmailCode, setNewPassword, signOut],
+    () => ({ ready, user, signIn, signInWorker, changePassword, confirmOwnerPassword, signUp, resetPassword, resendConfirmation, refresh, inspectEmailCode, applyEmailCode, setNewPassword, signOut }),
+    [ready, user, signIn, signInWorker, changePassword, confirmOwnerPassword, signUp, resetPassword, resendConfirmation, refresh, inspectEmailCode, applyEmailCode, setNewPassword, signOut],
   );
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }

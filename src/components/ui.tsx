@@ -442,27 +442,107 @@ export function TD({ children, className, align = "start" }: { children?: React.
 
 /* ─────────────────────────── Numeric keypad ─────────────────────────── */
 
+/** Keypads on screen, newest last: only the top one (a window over a page) takes the keyboard. */
+const keypadStack: number[] = [];
+let keypadSeq = 0;
+
+/** A key of the computer keyboard → the keypad key it stands for (digits of the top row and the number pad). */
+export function keypadKeyOf(e: Pick<KeyboardEvent, "key" | "code">): string | null {
+  if (/^[0-9]$/.test(e.key)) return e.key;
+  // the number pad types digits even with Num Lock off (it then sends arrows, Home, Clear…)
+  const pad = /^Numpad([0-9])$/.exec(e.code ?? "");
+  if (pad) return pad[1];
+  // Arabic-Indic and Persian digits from an Arabic keyboard layout
+  const ar = "٠١٢٣٤٥٦٧٨٩".indexOf(e.key);
+  if (ar >= 0) return String(ar);
+  const fa = "۰۱۲۳۴۵۶۷۸۹".indexOf(e.key);
+  if (fa >= 0) return String(fa);
+  if (e.key === "." || e.key === "," || e.key === "٫" || e.code === "NumpadDecimal") return ".";
+  if (e.key === "Backspace") return "back";
+  if (e.key === "Enter" || e.code === "NumpadEnter") return "enter";
+  return null;
+}
+
 export function Keypad({
-  onKey, onEnter, onBack, enterLabel, className,
-}: { onKey: (k: string) => void; onEnter?: () => void; onBack?: () => void; enterLabel?: string; className?: string }) {
+  onKey, onEnter, onBack, enterLabel, className, onEnterKey,
+}: {
+  onKey: (k: string) => void; onEnter?: () => void; onBack?: () => void; enterLabel?: string; className?: string;
+  /** Enter on the computer keyboard when the keypad has no OK button of its own (the window's button confirms) */
+  onEnterKey?: () => void;
+}) {
   const keys = ["1", "2", "3", "4", "5", "6", "7", "8", "9", ".", "0", "back"];
   const ref = useRef<HTMLDivElement>(null);
+  const [pressed, setPressed] = React.useState<string | null>(null);
+  const live = useRef({ onKey, onEnter, onBack, onEnterKey });
+  useEffect(() => { live.current = { onKey, onEnter, onBack, onEnterKey }; });
+
+  // the computer keyboard types into the keypad too (digits, point, Backspace, Enter)
+  useEffect(() => {
+    const id = ++keypadSeq;
+    keypadStack.push(id);
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (keypadStack[keypadStack.length - 1] !== id) return;
+      if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
+      const el = e.target as HTMLElement | null;
+      // a focused field types for itself
+      if (el && (/^(input|textarea|select)$/i.test(el.tagName) || el.isContentEditable)) return;
+      const k = keypadKeyOf(e);
+      if (!k) return;
+      const h = live.current;
+      if (k === "enter") {
+        const run = h.onEnter ?? h.onEnterKey;
+        if (!run) return;
+        // a button the cashier moved to with Tab, in the same window, answers Enter itself;
+        // the button behind the window that opened it does not
+        const frame = ref.current?.closest('[role="dialog"]') ?? document.body;
+        if (el && el.tagName === "BUTTON" && !ref.current?.contains(el) && frame.contains(el)) return;
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        run();
+        return;
+      }
+      e.preventDefault();
+      // the barcode-scanner listener must not read these digits as a scan
+      e.stopImmediatePropagation();
+      if (k === "back") h.onBack?.(); else h.onKey(k);
+      setPressed(k);
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => setPressed(null), 140);
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown, true);
+      if (timer) clearTimeout(timer);
+      const i = keypadStack.indexOf(id);
+      if (i >= 0) keypadStack.splice(i, 1);
+    };
+  }, []);
+
   return (
     <div ref={ref} className={cx("grid grid-cols-3 gap-2", className)}>
       {keys.map((k) => (
         <button
           key={k}
+          type="button"
+          aria-label={k === "back" ? "Backspace" : k}
           onClick={() => (k === "back" ? onBack?.() : onKey(k))}
-          className="h-14 rounded-2xl border border-ink-200 bg-white text-xl font-extrabold text-ink-800 shadow-sm transition active:scale-95 active:bg-brand-50 dark:border-white/10 dark:bg-white/[0.05] dark:text-white"
+          className={cx(
+            "h-14 rounded-2xl border border-ink-200 bg-white text-xl font-extrabold text-ink-800 shadow-sm transition active:scale-95 active:bg-brand-50 dark:border-white/10 dark:bg-white/[0.05] dark:text-white",
+            pressed === k && "scale-95 border-brand-400 bg-brand-50 dark:bg-brand-500/15",
+          )}
         >
           {k === "back" ? <Icon name="chevronLeft" size={20} className="mx-auto rtl:rotate-180" /> : k}
         </button>
       ))}
       {onEnter ? (
-        <button onClick={onEnter} className="col-span-3 h-14 rounded-2xl bg-gradient-to-br from-brand-600 to-mint-500 text-base font-extrabold text-white shadow-lg transition active:scale-[.98]">
+        <button type="button" onClick={onEnter} className="col-span-3 h-14 rounded-2xl bg-gradient-to-br from-brand-600 to-mint-500 text-base font-extrabold text-white shadow-lg transition active:scale-[.98]">
           {enterLabel ?? "OK"}
         </button>
       ) : null}
+      <p className="col-span-3 hidden items-center justify-center gap-1.5 text-[10.5px] font-bold text-ink-400 [@media(pointer:fine)]:flex">
+        <Icon name="keyboard" size={12} /> 0–9 · . · ⌫{onEnter || onEnterKey ? " · Enter ↵" : ""}
+      </p>
     </div>
   );
 }

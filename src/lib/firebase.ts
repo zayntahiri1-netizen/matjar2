@@ -19,11 +19,19 @@ export const firebaseConfig = {
   measurementId: "G-TGJ0TQBFKC",
 };
 
-/** The shop's documents live under stores/{STORE_ID}/…, its public catalogue under storefront/{STORE_ID}. */
-export const STORE_ID = "main";
+/**
+ * The platform owner's store. Every subscriber has his own (stores/{uid}); which one this device
+ * uses is decided at sign-in (lib/tenant.tsx → lib/tenancy.ts).
+ */
+export { MAIN_STORE as STORE_ID } from "@/lib/tenancy";
 
 /** Hosting sites (see firebase.json / .firebaserc). */
 export const ADMIN_URL = "https://matjar1-a6721.web.app";
+/**
+ * The same site under its second address. The Android and Windows apps open this one in the
+ * phone's or computer's own browser (PayPal does not run inside an app's web view).
+ */
+export const BROWSER_URL = "https://matjar1-a6721.firebaseapp.com";
 export const STOREFRONT_URL = "https://matjar1-a6721-store.web.app";
 
 type Fb = { app: FirebaseApp; auth: Auth; db: Firestore };

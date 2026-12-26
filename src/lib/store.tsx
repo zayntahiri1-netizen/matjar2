@@ -1,11 +1,12 @@
 "use client";
 
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
-import type { CartLine, Entity, Lists, Member, Perms, Product, Sale, SaleItem, SaleTab, Session, Shop, Snapshot, Staff, SyncOp } from "@/lib/types";
+import type { CartLine, Coupon, Entity, Lists, Member, Perms, Product, Sale, SaleItem, SaleTab, Session, Shop, Snapshot, Staff, SyncOp } from "@/lib/types";
 import { ENTITIES } from "@/lib/types";
 import { OPEN_CATEGORY_NAME, isOpenCategory, openCategoryId, partyTotals, shiftExpectation } from "@/lib/metrics";
-import { cartTotals, isAdHoc, lineBaseQty, splitPayment } from "@/lib/cart";
-import { allocate, round2, round3, round6 } from "@/lib/money";
+import { cartTotals, isAdHoc, lineBaseQty, lineTotal, splitPayment } from "@/lib/cart";
+import { couponForSale, couponProblem, localDay, newCouponCode, saleTotals } from "@/lib/coupons";
+import { allocate, round2, round3, round6, sum2 } from "@/lib/money";
 import { nextCode } from "@/lib/recall";
 import { useAuth } from "@/lib/auth";
 import { fb } from "@/lib/firebase";
@@ -17,6 +18,9 @@ import { SyncEngine, type Access, type EngineStatus, type SavedState, type Setup
 import { firestoreRemote, type Remote, type Scope } from "@/lib/sync/remote";
 import { idbDel, idbGet, idbSet } from "@/lib/sync/idb";
 import { OWNER_PERMS } from "@/lib/seed-perms";
+import { useTenant } from "@/lib/tenant";
+import { usable } from "@/lib/billing";
+import { homePublicId } from "@/lib/tenancy";
 
 /* ─────────────────────────── helpers ─────────────────────────── */
 
@@ -165,9 +169,15 @@ export type SaleInput = {
   /** with a customer: cash above the invoice pays down his old debt instead of being change */
   excessToDebt?: boolean;
   tabLabel?: string;
+  /** a next-visit coupon shown by the customer: its discount replaces `discount` */
+  couponId?: string | null;
 };
 
-export type SaleResult = { saleId: string; ref: string; total: number; sale: Sale; items: SaleItem[]; change: number; toDebt: number };
+export type SaleResult = {
+  saleId: string; ref: string; total: number; sale: Sale; items: SaleItem[]; change: number; toDebt: number;
+  /** the next-visit coupon this invoice earned (printed on it) */
+  coupon: Coupon | null;
+};
 
 export type PurchaseInput = {
   lines: CartLine[];
@@ -265,10 +275,15 @@ export type StoreApi = {
   /** quantity of a sold line not yet returned */
   returnable: (itemId: string) => number;
   syncNow: () => Promise<void>;
-  resetDemo: () => Promise<void>;
+  /*
+   * The three actions that replace all data on every device. Only the owner account may do them,
+   * and only after typing its password again (checked by Firebase), so a seller using the owner's
+   * signed-in device cannot. They throw: not-owner, offline, or the sign-in error of a wrong password.
+   */
+  resetDemo: (password: string) => Promise<void>;
   /** wipes every shop's data (every device) and keeps the shops and staff */
-  resetEmpty: () => Promise<void>;
-  replaceSnapshot: (s: Lists) => void;
+  resetEmpty: (password: string) => Promise<void>;
+  replaceSnapshot: (s: Lists, password: string) => Promise<void>;
   toast: { msg: string; tone: "ok" | "warn" | "err" } | null;
   notify: (msg: string, tone?: "ok" | "warn" | "err") => void;
   /* ── cloud account (Firebase) ── */
@@ -286,6 +301,17 @@ export type StoreApi = {
   memberState: "none" | "loading" | "ok" | "missing" | "inactive";
   /** owner: create or change a worker account (needs internet) */
   saveWorker: (w: WorkerInput) => Promise<{ ok: true } | { ok: false; error: string }>;
+  /**
+   * What the subscription allows (lib/billing.ts):
+   *   cloud    paid or free: everything works and syncs
+   *   preview  never paid: sample data on this device only, every change opens the payment window
+   *   locked   expired or stopped: nothing works (the gate shows the payment screen)
+   *   pending  still finding the account's store
+   */
+  billingMode: "none" | "pending" | "cloud" | "preview" | "locked";
+  /** the "subscribe to use this" window (opened by a refused change in preview) */
+  paywall: boolean;
+  setPaywall: (open: boolean) => void;
 };
 
 const Ctx = createContext<StoreApi | null>(null);
@@ -300,12 +326,16 @@ export function StoreProvider({ children, remote: remoteFactory, memberSource }:
   memberSource?: MemberSource;
 }) {
   const auth = useAuth();
+  const tenant = useTenant();
   const [lists, setLists] = useState<Lists | null>(null);
   const [engineStatus, setEngineStatus] = useState<EngineStatus | null>(null);
   const [pending, setPending] = useState<SyncOp[]>([]);
   const [online, setOnline] = useState(true);
   const [device, setDeviceState] = useState("desktop");
-  const [tabs, setTabs] = useState<SaleTab[]>([]);
+  const [tabs, setTabsState] = useState<SaleTab[]>([]);
+  // the open sales as last written: two changes in one moment (a fast scanner) both count
+  const tabsRef = useRef<SaleTab[]>([]);
+  const setTabs = useCallback((next: SaleTab[]) => { tabsRef.current = next; setTabsState(next); }, []);
   const [activeTabId, setActiveTabId] = useState<string>("");
   const [pickedStaffId, setPickedStaffId] = useState<string | null>(null);
   const [toast, setToast] = useState<StoreApi["toast"]>(null);
@@ -321,7 +351,13 @@ export function StoreProvider({ children, remote: remoteFactory, memberSource }:
   const refusedHook = useRef<(n: number) => void>(() => undefined);
   const sessionRef = useRef<Session | null>(null);
 
+  // a change refused because the subscription does not allow it: the payment window answers, not an error toast
+  const blockedAt = useRef(0);
+  const [paywall, setPaywallState] = useState(false);
+  const setPaywall = useCallback((open: boolean) => setPaywallState(open), []);
+
   const notify = useCallback((msg: string, tone: "ok" | "warn" | "err" = "ok") => {
+    if (tone !== "ok" && Date.now() - blockedAt.current < 1500) return;
     setToast({ msg, tone });
     if (toastTimer.current) clearTimeout(toastTimer.current);
     toastTimer.current = setTimeout(() => setToast(null), 2600);
@@ -331,16 +367,17 @@ export function StoreProvider({ children, remote: remoteFactory, memberSource }:
   const user = auth.user;
   const workerUid = user?.worker ? user.uid : null;
 
-  // a worker's member document: cached copy first (offline start), then the live one
+  // a worker's member document: cached copy first (offline start), then the live one (in his store)
+  const memberStore = tenant.state === "ready" ? tenant.storeId : null;
   useEffect(() => {
-    if (!workerUid) return;
+    if (!workerUid || !memberStore) return;
     let alive = true;
     const cached = readLS<Member | null>(LS.member(workerUid), null);
     queueMicrotask(() => { if (alive) setMember({ uid: workerUid, m: cached, loaded: Boolean(cached) }); });
     const source: MemberSource = memberSource ?? ((u, ok, err) => {
       let off: () => void = () => undefined;
       let stopped = false;
-      void import("@/lib/workers").then((w) => { if (!stopped) off = w.listenMember(u, ok, err); });
+      void import("@/lib/workers").then((w) => { if (!stopped) off = w.listenMember(u, ok, err, memberStore); });
       return () => { stopped = true; off(); };
     });
     const off = source(
@@ -357,7 +394,7 @@ export function StoreProvider({ children, remote: remoteFactory, memberSource }:
       },
     );
     return () => { alive = false; off(); };
-  }, [workerUid, memberSource]);
+  }, [workerUid, memberSource, memberStore]);
 
   const memberNow = member && member.uid === workerUid ? member : null;
   const session: Session | null = useMemo(() => {
@@ -368,6 +405,26 @@ export function StoreProvider({ children, remote: remoteFactory, memberSource }:
   }, [user, memberNow]);
   useEffect(() => { sessionRef.current = session; }, [session]);
   const memberState: StoreApi["memberState"] = !user?.worker ? "none" : !memberNow || !memberNow.loaded ? "loading" : !memberNow.m ? "missing" : !memberNow.m.active ? "inactive" : "ok";
+
+  /* ── what the subscription allows on this device ── */
+  const billingMode: StoreApi["billingMode"] = !session
+    ? "none"
+    : tenant.state !== "ready"
+      ? "pending"
+      : usable(tenant.billing)
+        ? "cloud"
+        : tenant.billing.kind === "unknown"
+          ? "pending"
+          : tenant.billing.kind === "preview" && session.kind === "owner"
+            ? "preview"
+            : "locked";
+  const modeRef = useRef(billingMode);
+  useEffect(() => { modeRef.current = billingMode; }, [billingMode]);
+  /** A change the subscription does not allow: the payment window opens instead. */
+  const refuse = useCallback(() => {
+    blockedAt.current = Date.now();
+    setPaywallState(true);
+  }, []);
 
   /** shop shown on this device: a worker's own shop, or the one the owner picked */
   const shopId = session?.kind === "worker" ? session.member.shopId : chosenShop;
@@ -452,10 +509,13 @@ export function StoreProvider({ children, remote: remoteFactory, memberSource }:
       window.removeEventListener("pagehide", onHide);
       clearInterval(iv);
     };
-  }, [engine]);
+  }, [engine, setTabs]);
 
   /* ── signed in (owner with a confirmed e-mail, or an active worker) → local copy first, then the cloud ── */
-  const sessionKey = session ? (session.kind === "owner" ? `owner:${session.uid}` : `worker:${session.uid}:${session.member.shopId}`) : null;
+  const cloudStore = tenant.storeId;
+  const sessionKey = session
+    ? `${session.kind === "owner" ? `owner:${session.uid}` : `worker:${session.uid}:${session.member.shopId}`}:${cloudStore}:${billingMode}`
+    : null;
   useEffect(() => {
     if (!auth.ready) return;
     const s = sessionRef.current;
@@ -463,7 +523,22 @@ export function StoreProvider({ children, remote: remoteFactory, memberSource }:
       engine.detach();
       return;
     }
+    if (billingMode === "pending" || billingMode === "locked" || billingMode === "none") {
+      // not paid (any more): no listener, no upload; this device's copy and its unsent changes stay for later
+      engine.detach();
+      return;
+    }
     let alive = true;
+    if (billingMode === "preview") {
+      // before the first payment: the sample shop, on this device only (nothing is saved or sent)
+      engine.detach();
+      void import("@/lib/seed").then((seed) => {
+        if (!alive) return;
+        const who = `${s.uid}#preview`;
+        engine.loadLocal(who, { v: 3, uid: who, scope: "preview", snap: seed.buildSeedSnapshot(), appliedSeq: 0, cursors: {} } as unknown as SavedState, emptyJournal(), "preview");
+      });
+      return () => { alive = false; engine.detach(); };
+    }
     (async () => {
       const scope = s.kind === "owner" ? "owner" : `shop:${s.member.shopId}`;
       const saved = await idbGet<SavedState>(IDB_STATE(s.uid));
@@ -479,19 +554,21 @@ export function StoreProvider({ children, remote: remoteFactory, memberSource }:
       }
       engine.loadLocal(s.uid, saved, journal, scope);
       const scopeFn = s.kind === "worker" ? workerScope(s.member) : undefined;
-      await engine.attach(remoteFactory ? remoteFactory(scopeFn) : firestoreRemote(fb().db, { scope: scopeFn }));
+      await engine.attach(remoteFactory ? remoteFactory(scopeFn) : firestoreRemote(fb().db, { scope: scopeFn, storeId: cloudStore ?? undefined }));
     })();
     return () => {
       alive = false;
       engine.detach();
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- sessionKey carries the store and the mode
   }, [auth.ready, sessionKey, engine, remoteFactory]);
 
   /* ── the staff member working on this device ── */
   const currentStaffId = session?.kind === "worker" ? session.member.staffId : pickedStaffId;
 
-  /** Everything a mutation needs, read synchronously. */
+  /** Everything a mutation needs, read synchronously (nothing while the subscription does not allow changes). */
   const ctx = useCallback(() => {
+    if (modeRef.current !== "cloud") { refuse(); return null; }
     const L = listsRef.current;
     if (!L) return null;
     const v = viewOf(L, shopIdRef.current);
@@ -503,7 +580,7 @@ export function StoreProvider({ children, remote: remoteFactory, memberSource }:
         ? ({ id: s.member.staffId, name: s.member.name, role: s.member.role } as Staff)
         : v.staff.find((x) => x.role === "owner") ?? v.staff[0] ?? null);
     return { L, v, shop: v.shop, by: s?.uid ?? null, st, tag: refTag(s), at: new Date().toISOString(), worker: s?.kind === "worker" };
-  }, [pickedStaffId]);
+  }, [pickedStaffId, refuse]);
 
   const auditRow = useCallback(
     (action: string, entity: string, entityId: string | null, summary: string) => {
@@ -620,6 +697,11 @@ export function StoreProvider({ children, remote: remoteFactory, memberSource }:
     id: String((row as Row).id), entity, action: "upsert", merge: true, at, device: deviceRef.current,
     data: pick(row, ["id", "shopId", ...fields, "updatedAt"]),
   }), []);
+  /** A coupon change that touches only these fields (using it, freeing it, cancelling it). */
+  const couponOp = useCallback((row: Coupon, fields: (keyof Coupon)[], at: string): SyncOp => ({
+    id: row.id, entity: "coupons", action: "upsert", merge: true, at, device: deviceRef.current,
+    data: pick(row, ["id", "shopId", ...fields, "updatedAt"]),
+  }), []);
 
   /* ── open amount → real catalogue product (full accounting impact) ── */
   const openProduct = useCallback<StoreApi["openProduct"]>(
@@ -706,7 +788,10 @@ export function StoreProvider({ children, remote: remoteFactory, memberSource }:
       const c = ctx();
       if (!c || !input.lines.length) return null;
       const { L, v, shop, at, by, st } = c;
-      const T = cartTotals(input.lines, input.discount, input.discountIsPct, shop.taxEnabled, shop.taxRate);
+      // a coupon is checked again here: the screen already said why one cannot be used
+      const used = input.couponId ? v.coupons.find((x) => x.id === input.couponId) ?? null : null;
+      if (input.couponId && couponProblem(used, { shopId: shop.id, subtotal: sum2(input.lines.map(lineTotal)), today: localDay(new Date(at)) })) return null;
+      const T = saleTotals(input.lines, { discount: input.discount, discountIsPct: input.discountIsPct, coupon: used, taxEnabled: shop.taxEnabled, taxRate: shop.taxRate });
       const customer = input.customerId ? v.customers.find((x) => x.id === input.customerId) ?? null : null;
       const pay = splitPayment(T.total, input.received, input.card, Boolean(input.excessToDebt && customer));
       if (pay.credit > 0 && !customer) return null; // credit needs a named customer
@@ -721,7 +806,13 @@ export function StoreProvider({ children, remote: remoteFactory, memberSource }:
         currency: shop.currency, status, note: input.note ?? null, device,
         tabLabel: input.tabLabel ?? null, createdAt: at, updatedAt: at,
         by, tendered: round2(input.received), change: pay.change,
+        couponId: used?.id ?? null, couponCode: used?.code ?? null,
       };
+      // the next-visit discount this invoice earns, and the coupon it used (now spent)
+      const earned = couponForSale(shop.coupons, sale, {
+        id: uid("cpn"), code: newCouponCode(new Set(L.coupons.map((x) => x.code))), usedCoupon: Boolean(used),
+      });
+      const spent: Coupon | null = used ? { ...used, usedBy: saleId, usedInvoice: ref, usedAt: at, usedByUid: by ?? null, updatedAt: at } : null;
 
       const items: SaleItem[] = input.lines.map((l, k) => ({
         id: uid("sit"), shopId: shop.id, saleId, productId: l.productId, name: l.name,
@@ -748,16 +839,19 @@ export function StoreProvider({ children, remote: remoteFactory, memberSource }:
       next = putRows(next, "products", products);
       if (cust) next = putRows(next, "customers", [cust]);
       if (excessPay) next = putRows(next, "payments", [excessPay]);
+      if (earned || spent) next = putRows(next, "coupons", [earned, spent].filter((x): x is Coupon => Boolean(x)));
       persist(next);
       queue({ id: saleId, entity: "sales", action: "upsert", data: sale as unknown as Row, at, device });
       for (const it of items) queue({ id: it.id, entity: "saleItems", action: "upsert", data: it as unknown as Row, at, device });
       for (const p of products) queue(counterOp("products", p, ["stock"], at));
       if (cust) queue(counterOp("customers", cust, ["balance"], at));
       if (excessPay) queue({ id: excessPay.id, entity: "payments", action: "upsert", data: excessPay as unknown as Row, at, device });
-      auditRow("create", "sales", saleId, `فاتورة ${ref} · ${items.length} صنف · إجمالي ${T.total} ${shop.currency} (${status === "paid" ? "كاش" : status === "credit" ? "دين" : "مختلط"})${pay.toDebt > 0 ? ` · فائض ${pay.toDebt} خُصم من الدين` : ""}`);
-      return { saleId, ref, total: T.total, sale, items, change: pay.change, toDebt: pay.toDebt };
+      if (earned) queue({ id: earned.id, entity: "coupons", action: "upsert", data: earned as unknown as Row, at, device });
+      if (spent) queue(couponOp(spent, ["usedBy", "usedInvoice", "usedAt", "usedByUid"], at));
+      auditRow("create", "sales", saleId, `فاتورة ${ref} · ${items.length} صنف · إجمالي ${T.total} ${shop.currency} (${status === "paid" ? "كاش" : status === "credit" ? "دين" : "مختلط"})${pay.toDebt > 0 ? ` · فائض ${pay.toDebt} خُصم من الدين` : ""}${used ? ` · قسيمة ${used.code} −${T.discount}` : ""}${earned ? ` · أعطت قسيمة ${earned.code}` : ""}`);
+      return { saleId, ref, total: T.total, sale, items, change: pay.change, toDebt: pay.toDebt, coupon: earned };
     },
-    [ctx, device, persist, queue, auditRow, counterOp],
+    [ctx, device, persist, queue, auditRow, counterOp, couponOp],
   );
 
   /* ── purchase ── */
@@ -948,17 +1042,23 @@ export function StoreProvider({ children, remote: remoteFactory, memberSource }:
       const customer = sale.customerId && sale.paidCredit ? v.customers.find((x) => x.id === sale.customerId) : undefined;
       const cust = customer ? { ...customer, balance: round2(customer.balance - sale.paidCredit), updatedAt: at } : null;
       const voided = { ...sale, status: "void", note: reason, updatedAt: at };
+      // the coupon it earned is cancelled (unless already spent); the one it used can be used again
+      const cancelled = v.coupons.filter((x) => x.saleId === saleId && !x.voided && !x.usedBy).map((x) => ({ ...x, voided: true, updatedAt: at }));
+      const freed = v.coupons.filter((x) => x.usedBy === saleId).map((x) => ({ ...x, usedBy: null, usedInvoice: null, usedAt: null, usedByUid: null, updatedAt: at }));
       let next = putRows(L, "sales", [voided]);
       next = putRows(next, "products", products);
       if (cust) next = putRows(next, "customers", [cust]);
+      if (cancelled.length || freed.length) next = putRows(next, "coupons", [...cancelled, ...freed]);
       persist(next);
       queue({ id: saleId, entity: "sales", action: "upsert", data: voided as unknown as Row, at, device });
       for (const p of products) queue(counterOp("products", p, ["stock"], at));
       if (cust) queue(counterOp("customers", cust, ["balance"], at));
-      auditRow("void", "sales", saleId, `إلغاء فاتورة ${sale.ref} — السبب: ${reason}`);
+      for (const x of cancelled) queue(couponOp(x, ["voided"], at));
+      for (const x of freed) queue(couponOp(x, ["usedBy", "usedInvoice", "usedAt", "usedByUid"], at));
+      auditRow("void", "sales", saleId, `إلغاء فاتورة ${sale.ref} — السبب: ${reason}${cancelled.length ? ` · أُلغيت قسيمتها ${cancelled[0].code}` : ""}${freed.length ? ` · عادت القسيمة ${freed[0].code} صالحة` : ""}`);
       return true;
     },
-    [ctx, persist, queue, auditRow, device, counterOp],
+    [ctx, persist, queue, auditRow, device, counterOp, couponOp],
   );
 
   /** Quantity of a sold line (display unit) that was not returned yet. */
@@ -1022,7 +1122,7 @@ export function StoreProvider({ children, remote: remoteFactory, memberSource }:
         subtotal: -amount, discount: 0, tax: -tax, total: -amount,
         paidCash: toCredit ? 0 : -amount, paidCard: 0, paidCredit: toCredit ? -amount : 0,
         staffId: st?.id ?? null, staffName: st?.name ?? null, tendered: null, change: null,
-        device, createdAt: at, updatedAt: at, by, shopId: shop.id,
+        device, createdAt: at, updatedAt: at, by, shopId: shop.id, couponId: null, couponCode: null,
       };
       const newItems: SaleItem[] = picked.map((x) => ({
         ...x.oi, id: uid("sit"), saleId: id, sourceItemId: x.oi.id, amount: null,
@@ -1032,20 +1132,28 @@ export function StoreProvider({ children, remote: remoteFactory, memberSource }:
       for (const x of picked) if (!isAdHoc(x.oi.productId)) back.set(x.oi.productId, (back.get(x.oi.productId) ?? 0) + x.baseQty);
       const products = v.products.filter((p) => back.has(p.id)).map((p) => ({ ...p, stock: round3(p.stock + (back.get(p.id) ?? 0)), updatedAt: at }));
       const cust = toCredit ? { ...customer!, balance: round2(customer!.balance - amount), updatedAt: at } : null;
+      // what the invoice is still worth after its returns: below the level its coupon needed, the coupon goes
+      const returnedBefore = sum2(v.sales.filter((x) => x.status === "return" && x.returnOf === orig.id).map((x) => Math.abs(x.total)));
+      const kept = round2(orig.total - returnedBefore - amount);
+      const cancelled = v.coupons
+        .filter((x) => x.saleId === orig.id && !x.voided && !x.usedBy && kept < x.earnedOn)
+        .map((x) => ({ ...x, voided: true, updatedAt: at }));
 
       let next = putRows(L, "sales", [sale]);
       next = putRows(next, "saleItems", newItems);
       next = putRows(next, "products", products);
       if (cust) next = putRows(next, "customers", [cust]);
+      if (cancelled.length) next = putRows(next, "coupons", cancelled);
       persist(next);
       queue({ id, entity: "sales", action: "upsert", data: sale as unknown as Row, at, device });
       for (const it of newItems) queue({ id: it.id, entity: "saleItems", action: "upsert", data: it as unknown as Row, at, device });
       for (const p of products) queue(counterOp("products", p, ["stock"], at));
       if (cust) queue(counterOp("customers", cust, ["balance"], at));
-      auditRow("return", "sales", id, `مرتجع ${amount} من فاتورة ${orig.ref} (${reason}) — ${toCredit ? "خصم من الدين" : "نقداً"}`);
+      for (const x of cancelled) queue(couponOp(x, ["voided"], at));
+      auditRow("return", "sales", id, `مرتجع ${amount} من فاتورة ${orig.ref} (${reason}) — ${toCredit ? "خصم من الدين" : "نقداً"}${cancelled.length ? ` · أُلغيت قسيمتها ${cancelled[0].code}` : ""}`);
       return { saleId: id, ref, total: amount };
     },
-    [ctx, device, persist, queue, auditRow, counterOp, returnedOf],
+    [ctx, device, persist, queue, auditRow, counterOp, couponOp, returnedOf],
   );
 
   /* ── shops ── */
@@ -1103,45 +1211,45 @@ export function StoreProvider({ children, remote: remoteFactory, memberSource }:
     if (active) {
       setActiveTabId(active);
     }
-  }, []);
+  }, [setTabs]);
 
   const newTab = useCallback(
     (name?: string) => {
       const id = uid("tab");
-      const label = name ?? `فاتورة ${tabs.length + 1}`;
+      const label = name ?? `فاتورة ${tabsRef.current.length + 1}`;
       const tab = blankTab(label, id, currentStaffId);
-      persistTabs([...tabs, tab], id);
+      persistTabs([...tabsRef.current, tab], id);
       return id;
     },
-    [tabs, persistTabs, currentStaffId],
+    [persistTabs, currentStaffId],
   );
 
   const closeTab = useCallback(
     (id: string) => {
-      let next = tabs.filter((t) => t.id !== id);
+      let next = tabsRef.current.filter((t) => t.id !== id);
       if (!next.length) next = [blankTab("فاتورة 1")];
       persistTabs(next, next[0].id === id ? next[0].id : activeTabId === id ? next[0].id : undefined);
       if (activeTabId === id || !next.some((t) => t.id === activeTabId)) setActiveTabId(next[0].id);
     },
-    [tabs, persistTabs, activeTabId],
+    [persistTabs, activeTabId],
   );
 
   const renameTab = useCallback(
-    (id: string, label: string) => persistTabs(tabs.map((t) => (t.id === id ? { ...t, label } : t))),
-    [tabs, persistTabs],
+    (id: string, label: string) => persistTabs(tabsRef.current.map((t) => (t.id === id ? { ...t, label } : t))),
+    [persistTabs],
   );
 
   const updateTab = useCallback(
     (id: string, patch: Partial<SaleTab>) => {
-      persistTabs(tabs.map((t) => (t.id === id ? { ...t, ...patch } : t)));
+      persistTabs(tabsRef.current.map((t) => (t.id === id ? { ...t, ...patch } : t)));
     },
-    [tabs, persistTabs],
+    [persistTabs],
   );
 
   const addLine = useCallback(
     (tabId: string, line: CartLine) => {
       persistTabs(
-        tabs.map((t) => {
+        tabsRef.current.map((t) => {
           if (t.id !== tabId) return t;
           // lines sold by amount keep their exact total: never merged with another line
           const existing = line.noMerge || line.amount
@@ -1153,24 +1261,24 @@ export function StoreProvider({ children, remote: remoteFactory, memberSource }:
         }),
       );
     },
-    [tabs, persistTabs],
+    [persistTabs],
   );
 
   const updateLine = useCallback(
     (tabId: string, lineId: string, patch: Partial<CartLine>) =>
-      persistTabs(tabs.map((t) => (t.id === tabId ? { ...t, lines: t.lines.map((l) => (l.id === lineId ? { ...l, ...patch } : l)) } : t))),
-    [tabs, persistTabs],
+      persistTabs(tabsRef.current.map((t) => (t.id === tabId ? { ...t, lines: t.lines.map((l) => (l.id === lineId ? { ...l, ...patch } : l)) } : t))),
+    [persistTabs],
   );
 
   const removeLine = useCallback(
     (tabId: string, lineId: string) =>
-      persistTabs(tabs.map((t) => (t.id === tabId ? { ...t, lines: t.lines.filter((l) => l.id !== lineId) } : t))),
-    [tabs, persistTabs],
+      persistTabs(tabsRef.current.map((t) => (t.id === tabId ? { ...t, lines: t.lines.filter((l) => l.id !== lineId) } : t))),
+    [persistTabs],
   );
 
   const clearTab = useCallback(
-    (tabId: string) => persistTabs(tabs.map((t) => (t.id === tabId ? { ...t, lines: [], discount: 0, customerId: null, customerName: null, note: "" } : t))),
-    [tabs, persistTabs],
+    (tabId: string) => persistTabs(tabsRef.current.map((t) => (t.id === tabId ? { ...t, lines: [], discount: 0, customerId: null, customerName: null, note: "", couponId: null } : t))),
+    [persistTabs],
   );
 
   const setDevice = useCallback((d: string) => {
@@ -1188,20 +1296,24 @@ export function StoreProvider({ children, remote: remoteFactory, memberSource }:
     await engine.push();
   }, [engine]);
 
-  const needOnline = useCallback(() => {
-    if (typeof navigator !== "undefined" && navigator.onLine === false) {
-      notify("هذه العملية تحتاج إلى اتصال بالإنترنت · Internet required", "warn");
-      return false;
-    }
-    return true;
-  }, [notify]);
+  /** Before replacing all data: an owner session, online, and the owner account's password again. */
+  const ownerOnly = useCallback(async (password: string) => {
+    if (modeRef.current !== "cloud") { refuse(); throw Object.assign(new Error("subscription"), { code: "locked" }); }
+    if (sessionRef.current?.kind !== "owner" || auth.user?.worker) throw Object.assign(new Error("not the owner"), { code: "not-owner" });
+    if (typeof navigator !== "undefined" && navigator.onLine === false) throw Object.assign(new Error("offline"), { code: "offline" });
+    await auth.confirmOwnerPassword(password);
+    // the session may have changed while Firebase was answering
+    if (sessionRef.current?.kind !== "owner") throw Object.assign(new Error("not the owner"), { code: "not-owner" });
+  }, [auth, refuse]);
 
-  const resetDemo = useCallback(async () => {
-    if (!needOnline() || sessionRef.current?.kind !== "owner") return;
+  const resetDemo = useCallback(async (password: string) => {
+    await ownerOnly(password);
     const { buildSeedSnapshot } = await import("@/lib/seed");
     engine.replaceAll(buildSeedSnapshot());
+    const tab = blankTab("فاتورة 1");
+    persistTabs([tab], tab.id);
     notify("تمت إعادة تعيين البيانات التجريبية");
-  }, [engine, needOnline, notify]);
+  }, [engine, ownerOnly, notify, persistTabs]);
 
   /**
    * "Wipe all data and start with an empty shop". Every product, category, customer, supplier, sale,
@@ -1212,8 +1324,8 @@ export function StoreProvider({ children, remote: remoteFactory, memberSource }:
    * wiping a store that started as the demo replaced its shop by a new one, which cut off every
    * worker account created in it.
    */
-  const resetEmpty = useCallback(async () => {
-    if (!needOnline() || sessionRef.current?.kind !== "owner") return;
+  const resetEmpty = useCallback(async (password: string) => {
+    await ownerOnly(password);
     const L = listsRef.current;
     const seed = await import("@/lib/seed");
     if (!L || !L.shops.length) {
@@ -1251,19 +1363,24 @@ export function StoreProvider({ children, remote: remoteFactory, memberSource }:
       if (pickedStaffId && !fresh.staff.some((x) => x.id === pickedStaffId)) setCurrentStaff(null);
     }
     notify("تم مسح البيانات · متجر فارغ");
-  }, [engine, needOnline, notify, device, persistTabs, pickedStaffId, setCurrentStaff]);
+  }, [engine, ownerOnly, notify, device, persistTabs, pickedStaffId, setCurrentStaff]);
 
-  const replaceSnapshot = useCallback((s: Lists) => {
-    if (sessionRef.current?.kind !== "owner") return;
+  const replaceSnapshot = useCallback(async (s: Lists, password: string) => {
+    await ownerOnly(password);
     engine.replaceAll(toLists(s));
-  }, [engine]);
+  }, [engine, ownerOnly]);
 
   const startStore = useCallback<StoreApi["startStore"]>(
     async (mode, opts) => {
+      if (modeRef.current !== "cloud") { refuse(); return; }
       const seed = await import("@/lib/seed");
-      await engine.setupStore(mode, mode === "demo" ? seed.buildSeedSnapshot() : seed.buildEmptySnapshot(opts));
+      const base = mode === "demo" ? seed.buildSeedSnapshot() : seed.buildEmptySnapshot(opts);
+      // a subscriber's first shop gets its own storefront address (storefront/{store code})
+      const pid = homePublicId();
+      const lists = pid === "main" ? base : { ...base, shops: base.shops.map((x) => (x.publicId === "main" ? { ...x, publicId: pid } : x)) };
+      await engine.setupStore(mode, lists);
     },
-    [engine],
+    [engine, refuse],
   );
 
   const signOut = useCallback(async (opts: { force?: boolean } = {}) => {
@@ -1349,7 +1466,7 @@ export function StoreProvider({ children, remote: remoteFactory, memberSource }:
     const ops: SyncOp[] = [];
     let next = L;
     const shops = L.shops.filter((s) => s.shopId !== s.id || !s.publicId || s.active === undefined || !s.createdAt).map((s) => ({
-      ...s, shopId: s.id, publicId: s.publicId || (s.id === home ? "main" : s.id), active: s.active ?? true, createdAt: s.createdAt ?? s.updatedAt ?? at, updatedAt: at,
+      ...s, shopId: s.id, publicId: s.publicId || (s.id === home ? homePublicId() : s.id), active: s.active ?? true, createdAt: s.createdAt ?? s.updatedAt ?? at, updatedAt: at,
     }));
     if (shops.length) {
       next = putRows(next, "shops", shops);
@@ -1444,12 +1561,13 @@ export function StoreProvider({ children, remote: remoteFactory, memberSource }:
       currentStaffId, setCurrentStaff, upsert, remove, recordSale, recordPurchase, recordPayment, correctPartyBalance,
       recordExpense, openProduct, openShift, closeShift, voidSale, recordReturn, returnable, syncNow, resetDemo, resetEmpty,
       replaceSnapshot, toast, notify, access, setup, startStore, signOut, account, memberState, saveWorker,
+      billingMode, paywall, setPaywall,
     }),
     [snap, ownerLists, shops, shownShopId, setShopId, addShop, session, isOwner, can, status, pending, lastSync, device, setDevice,
       tabs, activeTabId, newTab, closeTab, renameTab, updateTab, addLine, updateLine, removeLine, clearTab, currentStaffId,
       setCurrentStaff, upsert, remove, recordSale, recordPurchase, recordPayment, correctPartyBalance, recordExpense, openProduct, openShift,
       closeShift, voidSale, recordReturn, returnable, syncNow, resetDemo, resetEmpty, replaceSnapshot, toast, notify, access,
-      setup, startStore, signOut, account, memberState, saveWorker],
+      setup, startStore, signOut, account, memberState, saveWorker, billingMode, paywall, setPaywall],
   );
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;

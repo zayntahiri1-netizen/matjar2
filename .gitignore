@@ -42,3 +42,7 @@ Thumbs.db
 .idea/
 .vscode/
 *.log
+
+# payment server (Supabase): files the Supabase tools make locally
+supabase/.temp/
+supabase/.branches/

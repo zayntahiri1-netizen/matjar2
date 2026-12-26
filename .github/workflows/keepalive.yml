@@ -1,0 +1,26 @@
+# Supabase pauses a free project when its database stays idle for a week. Once a day this asks the
+# payment server for a "ping", which writes one row in its database (supabase/functions/billing).
+name: Keep the payment server awake
+
+on:
+  schedule:
+    - cron: "37 6 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  ping:
+    name: Ping the payment server
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Ping
+        env:
+          BILLING_URL: ${{ vars.BILLING_URL }}
+        run: |
+          if [ -z "$BILLING_URL" ]; then echo "Supabase is not set up yet."; exit 0; fi
+          r="$(curl -fsS -m 60 --retry 3 --retry-delay 20 -X POST "$BILLING_URL" -H "Content-Type: application/json" -d '{"action":"ping"}')"
+          echo "$r"
+          # a red run (GitHub e-mails it) when the database was not written: then Supabase could pause the project
+          grep -q '"awake":true' <<<"$r" || { echo "::error::The payment server answered, but its database was not written."; exit 1; }

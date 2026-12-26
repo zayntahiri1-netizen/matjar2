@@ -7,6 +7,9 @@ import { useI18n } from "@/lib/i18n";
 import { LANGS } from "@/lib/i18n/dict";
 import { CURRENCIES } from "@/lib/i18n/geo";
 import { useStore, DEVICE_ICON } from "@/lib/store";
+import { useTenant } from "@/lib/tenant";
+import { storeHref } from "@/lib/site";
+import { BillingBar } from "./Billing";
 import type { Perms } from "@/lib/types";
 import { capital } from "@/lib/metrics";
 import { AccountSheet, ShopSwitcher } from "./AccountMenu";
@@ -17,7 +20,7 @@ import { Logo, Wordmark } from "./Logo";
 import { Badge, Button, IconButton, Keypad, Modal, Segmented, Sheet, cx } from "./ui";
 
 /** `perm`: a worker sees the page only with that permission; `owner`: never for workers. */
-type NavItem = { href: string; key: string; icon: IconName; tone?: string; perm?: keyof Perms; owner?: boolean };
+type NavItem = { href: string; key: string; icon: IconName; tone?: string; perm?: keyof Perms; owner?: boolean; platform?: boolean };
 
 const NAV: NavItem[] = [
   { href: "/", key: "nav.dashboard", icon: "dashboard" },
@@ -31,8 +34,10 @@ const NAV: NavItem[] = [
   { href: "/shops", key: "nav.shops", icon: "store", owner: true },
   { href: "/reports", key: "nav.reports", icon: "chart", owner: true },
   { href: "/expenses", key: "nav.expenses", icon: "wallet", perm: "canExpense" },
+  { href: "/invoice", key: "nav.invoice", icon: "receipt", owner: true },
   { href: "/settings", key: "nav.settings", icon: "settings", owner: true },
   { href: "/audit", key: "nav.audit", icon: "shield", owner: true },
+  { href: "/platform", key: "nav.platform", icon: "crown", owner: true, platform: true },
 ];
 
 const navAllowed = (n: NavItem, isOwner: boolean, can: (p: keyof Perms) => boolean) =>
@@ -46,9 +51,11 @@ export function Shell({ children }: { children: React.ReactNode }) {
   const { status, pending, lastSync, device, setDevice, snap, currentStaffId, setCurrentStaff, syncNow, notify, isOwner, can, session } = useStore();
   const path = usePathname();
   const [accountOpen, setAccountOpen] = useState(false);
-  const nav = useMemo(() => NAV.filter((n) => navAllowed(n, isOwner, can)), [isOwner, can]);
+  const tenant = useTenant();
+  const platform = tenant.role === "platform";
+  const nav = useMemo(() => NAV.filter((n) => navAllowed(n, isOwner, can) && (!n.platform || platform)), [isOwner, can, platform]);
   const here = navFor(path);
-  const blocked = Boolean(here && !navAllowed(here, isOwner, can));
+  const blocked = Boolean(here && (!navAllowed(here, isOwner, can) || (here.platform && !platform)));
   const [moreOpen, setMoreOpen] = useState(false);
   const [langOpen, setLangOpen] = useState(false);
   const [staffOpen, setStaffOpen] = useState(false);
@@ -112,8 +119,8 @@ export function Shell({ children }: { children: React.ReactNode }) {
   const frame = viewMode === "auto" ? "" : viewMode === "phone" ? "mx-auto w-full max-w-[412px]" : viewMode === "tablet" ? "mx-auto w-full max-w-[900px]" : "mx-auto w-full max-w-[1400px]";
   const frameChrome = viewMode !== "auto";
 
-  // public storefront: no workspace chrome, no onboarding gate
-  if (path === "/store" || path === "/store/") {
+  // public storefront and the payment page: no workspace chrome, no onboarding gate
+  if (path === "/store" || path === "/store/" || path === "/subscribe" || path.startsWith("/subscribe/")) {
     return (
       <div className="min-h-dvh bg-[#f5f7fb] text-ink-900 dark:bg-ink-950 dark:text-ink-50">
         {children}
@@ -213,9 +220,10 @@ export function Shell({ children }: { children: React.ReactNode }) {
 
           <div className="ms-auto flex items-center gap-1.5 md:ms-2">
             <IconButton icon="search" label={t("cmd.title")} variant="outline" size={36} className="md:hidden" onClick={() => setPaletteOpen(true)} />
-            <Link href="/store" title={t("store.nav.store")} className="hidden h-9 items-center gap-1.5 rounded-xl border border-ink-200 bg-white px-2.5 text-[11px] font-extrabold text-ink-600 transition hover:border-brand-400 hover:text-brand-700 lg:inline-flex dark:border-white/12 dark:bg-white/5 dark:text-ink-200">
+            {/* a full page load: the store page is built apart from the app (its own language and look) */}
+            <a href={storeHref(lang)} title={t("store.nav.store")} className="hidden h-9 items-center gap-1.5 rounded-xl border border-ink-200 bg-white px-2.5 text-[11px] font-extrabold text-ink-600 transition hover:border-brand-400 hover:text-brand-700 lg:inline-flex dark:border-white/12 dark:bg-white/5 dark:text-ink-200">
               <Icon name="sparkle" size={14} /> {t("store.nav.store")}
-            </Link>
+            </a>
             <Notifications />
             <div className="hidden xl:block">
               <Segmented
@@ -250,6 +258,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
           </div>
         </header>
 
+        <BillingBar />
         <main className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
           <div className={cx("flex min-h-0 flex-1 flex-col overflow-hidden", frame, frameChrome && "my-3 rounded-[28px] border-8 border-ink-900 bg-white shadow-pop dark:border-black dark:bg-ink-950")}>
             <div className="min-h-0 flex-1 overflow-hidden">{blocked ? <NoAccess /> : children}</div>
@@ -546,7 +555,7 @@ function Onboarding() {
             <Button size="lg" block className="mt-5" icon="cart" onClick={() => setOnboarded(true)}>
               {t("onb.continue")}
             </Button>
-            <a href="/store" className="mt-2 flex items-center justify-center gap-1.5 rounded-xl border border-white/15 bg-white/[0.05] py-2.5 text-[11.5px] font-extrabold text-ink-200 transition hover:bg-white/10">
+            <a href={storeHref(lang)} className="mt-2 flex items-center justify-center gap-1.5 rounded-xl border border-white/15 bg-white/[0.05] py-2.5 text-[11.5px] font-extrabold text-ink-200 transition hover:bg-white/10">
               <Icon name="sparkle" size={13} /> {t("store.nav.store")} · {t("store.platforms.title")}
             </a>
             <p className="mt-2.5 text-center text-[10px] font-bold text-ink-400">

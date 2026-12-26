@@ -1,17 +1,13 @@
 import type { Metadata, Viewport } from "next";
 import type { ReactNode } from "react";
 import "./globals.css";
-import { I18nProvider } from "@/lib/i18n";
-import { StoreProvider } from "@/lib/store";
-import { AuthProvider } from "@/lib/auth";
-import { Shell } from "@/components/Shell";
-import { AuthGate } from "@/components/AuthGate";
-import { PWA } from "@/components/PWA";
+import { SITE_URL } from "@/lib/site";
 
 export const metadata: Metadata = {
+  metadataBase: new URL(SITE_URL),
   title: "Tahiro POS · طاهيرو تاجر — نظام تشغيل التجارة",
   description:
-    "طاهيرو تاجر | Tahiro POS — Retail Operating System. نقط بيع متعددة النوافذ، مخزون بكل وحدات القياس، ديون الزبائن والموردين (كاش ودين)، رأس المال والسيولة، أداء العاملين، تقارير يومية وشهرية. يعمل بدون إنترنت ويتزامن تلقائياً على الهاتف والتابلت والموقع والحاسوب. مجاني 100%.",
+    "طاهيرو تاجر | Tahiro POS — برنامج كاشير وتسيير المحل: البيع بالقطعة والوزن والمبلغ، المخزون، ديون الزبائن والموردين، الفواتير، عدة محلات وعمال. يعمل بدون إنترنت على الهاتف والحاسوب.",
   keywords: [
     "Tahiro POS", "طاهيرو تاجر", "نقاط بيع", "POS", "إدارة المحلات", "مخزون", "ديون الزبائن",
     "retail operating system", "offline first POS", "cash and credit ledger",
@@ -54,6 +50,7 @@ export const viewport: Viewport = {
 
 /** Sets language, direction and theme before first paint (no flash, no setup). */
 const bootScript = `(function(){try{
+var q=location.pathname.split('/')[1];if(q==='store'||q==='privacy'||q==='refund')return;
 var s={};try{s=JSON.parse(localStorage.getItem('tahiro.i18n.v1')||'{}')}catch(e){}
 var nav=(navigator.languages&&navigator.languages[0])||navigator.language||'ar';
 var lang=s.lang||nav.slice(0,2);
@@ -72,24 +69,12 @@ export default function RootLayout({ children }: { children: ReactNode }) {
         <link rel="preconnect" href="https://fonts.googleapis.com" />
         <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="anonymous" />
         <link
-          href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&family=Cairo:wght@400;600;700;800&display=swap"
+          href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&family=Cairo:wght@400;600;700;800;900&family=IBM+Plex+Mono:wght@400;600;700&display=swap"
           rel="stylesheet"
         />
         <script dangerouslySetInnerHTML={{ __html: bootScript }} />
       </head>
-      <body className="bg-[#f5f7fb] text-ink-900 antialiased dark:bg-ink-950 dark:text-ink-50">
-        <PWA>
-          <I18nProvider>
-            <AuthProvider>
-              <StoreProvider>
-                <AuthGate>
-                  <Shell>{children}</Shell>
-                </AuthGate>
-              </StoreProvider>
-            </AuthProvider>
-          </I18nProvider>
-        </PWA>
-      </body>
+      <body className="bg-[#f5f7fb] text-ink-900 antialiased dark:bg-ink-950 dark:text-ink-50">{children}</body>
     </html>
   );
 }

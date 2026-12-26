@@ -3,9 +3,10 @@
  *
  * The owner gives each worker a user name and a password. Behind it is an ordinary Firebase
  * e-mail/password account with an address the app builds from the user name
- * (ali → ali.main@staff.<project>.firebaseapp.com); no e-mail is ever sent to it.
+ * and the store's code (ali + k7q39p → ali.k7q39p@staff.<project>.firebaseapp.com; the platform
+ * owner's store has the code "main"); no e-mail is ever sent to it.
  *
- * What the worker may do is decided by his member document, stores/main/members/{uid}, which
+ * What the worker may do is decided by his member document, stores/{storeId}/members/{uid}, which
  * only the owner can write and which firebase/firestore.rules read on every request: which
  * shop, which permissions, and whether the account is still active.
  *
@@ -19,7 +20,8 @@ import {
 } from "firebase/auth";
 import { doc, onSnapshot, setDoc } from "firebase/firestore";
 import type { Member } from "@/lib/types";
-import { STORE_ID, fb, firebaseConfig } from "@/lib/firebase";
+import { fb, firebaseConfig } from "@/lib/firebase";
+import { MAIN_STORE, currentStoreCode, currentStoreId, isStoreCode, normalizeStoreCode } from "@/lib/tenancy";
 
 /** Address domain of worker accounts (a sub-domain of the project's own auth domain). */
 export const WORKER_DOMAIN = `staff.${firebaseConfig.authDomain}`;
@@ -40,11 +42,20 @@ export function usernameProblem(raw: string): string {
   return "";
 }
 
-/** Sign-in address of a user name. Latin names stay readable; any other script is spelled in hex. */
-export function workerEmail(username: string): string {
+/** Sign-in address of a user name in a store. Latin names stay readable; any other script is spelled in hex. */
+export function workerEmail(username: string, code: string = currentStoreCode()): string {
   const u = normalizeUsername(username);
   const local = /^[a-z0-9](?:[a-z0-9_-]|\.(?!\.)){0,28}[a-z0-9]$|^[a-z0-9]$/.test(u) ? u : `u-${utf8Hex(u)}`;
-  return `${local}.${STORE_ID}@${WORKER_DOMAIN}`;
+  const c = normalizeStoreCode(code) || MAIN_STORE;
+  return `${local}.${c}@${WORKER_DOMAIN}`;
+}
+
+/** The store code inside a worker's sign-in address (ali.k7q39p@staff… → k7q39p), or null. */
+export function storeCodeOfWorker(email: string | null | undefined): string | null {
+  if (!isWorkerEmail(email)) return null;
+  const local = String(email).toLowerCase().split("@")[0];
+  const code = local.slice(local.lastIndexOf(".") + 1);
+  return isStoreCode(code) ? code : null;
 }
 
 async function withSecondApp<T>(fn: (auth: Auth) => Promise<T>): Promise<T> {
@@ -58,9 +69,9 @@ async function withSecondApp<T>(fn: (auth: Auth) => Promise<T>): Promise<T> {
 }
 
 /** Creates the sign-in account of a worker and returns its uid (the owner stays signed in). */
-export function createWorkerLogin(username: string, password: string): Promise<string> {
+export function createWorkerLogin(username: string, password: string, code: string = currentStoreCode()): Promise<string> {
   return withSecondApp(async (auth) => {
-    const cred = await createUserWithEmailAndPassword(auth, workerEmail(username), password);
+    const cred = await createUserWithEmailAndPassword(auth, workerEmail(username, code), password);
     const uid = cred.user.uid;
     await signOut(auth);
     return uid;
@@ -71,9 +82,9 @@ export function createWorkerLogin(username: string, password: string): Promise<s
  * Sets a new password for a worker. Without a server, an account's password can only be
  * changed by someone who knows the current one, so the owner types it (he gave it).
  */
-export function changeWorkerPassword(username: string, current: string, next: string): Promise<void> {
+export function changeWorkerPassword(username: string, current: string, next: string, code: string = currentStoreCode()): Promise<void> {
   return withSecondApp(async (auth) => {
-    const cred = await signInWithEmailAndPassword(auth, workerEmail(username), current);
+    const cred = await signInWithEmailAndPassword(auth, workerEmail(username, code), current);
     await updatePassword(cred.user, next);
     await signOut(auth);
   });
@@ -86,17 +97,17 @@ export async function changeOwnPassword(user: User, current: string, next: strin
   await updatePassword(user, next);
 }
 
-const memberDoc = (uid: string) => doc(fb().db, "stores", STORE_ID, "members", uid);
+const memberDoc = (uid: string, storeId: string) => doc(fb().db, "stores", storeId, "members", uid);
 
 /** Writes a worker's member document (owner only, online). */
-export async function writeMember(m: Member): Promise<void> {
-  await setDoc(memberDoc(m.uid), m, { merge: true });
+export async function writeMember(m: Member, storeId: string = currentStoreId()): Promise<void> {
+  await setDoc(memberDoc(m.uid, storeId), m, { merge: true });
 }
 
 /** Follows the signed-in worker's own member document. */
-export function listenMember(uid: string, onData: (m: Member | null) => void, onError: (code: string) => void): () => void {
+export function listenMember(uid: string, onData: (m: Member | null) => void, onError: (code: string) => void, storeId: string = currentStoreId()): () => void {
   return onSnapshot(
-    memberDoc(uid),
+    memberDoc(uid, storeId),
     (s) => onData(s.exists() ? (s.data() as Member) : null),
     (e) => onError(typeof e === "object" && e && "code" in e ? String((e as { code: unknown }).code) : "unknown"),
   );

@@ -3,13 +3,14 @@
   "private": true,
   "scripts": {
     "dev": "next dev",
-    "build": "next build",
+    "build": "next build && node scripts/site-lang.mjs",
     "build:store": "node storefront/build.mjs",
     "build:all": "npm run build && npm run build:store",
     "start": "npx serve out",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
-    "test": "tsx --tsconfig tsconfig.json --test tests/money.test.ts tests/sync-engine.test.ts tests/store-integration.test.tsx tests/storefront.test.ts tests/email-action.test.ts tests/invoice.test.ts tests/invoice-image.test.ts tests/cart.test.ts"
+    "test": "tsx --tsconfig tsconfig.json --test tests/money.test.ts tests/sync-engine.test.ts tests/store-integration.test.tsx tests/storefront.test.ts tests/email-action.test.ts tests/invoice.test.ts tests/invoice-image.test.ts tests/cart.test.ts tests/coupons.test.ts tests/billing.test.ts tests/subscription-store.test.tsx tests/site.test.ts tests/deploy-script.test.ts",
+    "test:functions": "node --test supabase/tests/*.test.mjs"
   },
   "dependencies": {
     "@types/jsbarcode": "^3.11.4",

@@ -1,13 +1,14 @@
 /**
  * Firestore side of the sync engine. Layout:
  *
- *   stores/main                      → store marker (created once, when the business is first set up)
- *   stores/main/{entity}/{id}        → one document per row (shops, products, sales, customers…)
+ *   stores/{storeId}                 → store marker (created once, when the business is first set up)
+ *                                      storeId = "main" (platform owner) or the subscriber's uid
+ *   stores/{storeId}/{entity}/{id}   → one document per row (shops, products, sales, customers…)
  *                                      + _ts (server time of the last write) + _deleted (tombstone)
  *                                      every row carries shopId; rows created by an account carry `by`
- *   stores/main/members/{uid}        → worker accounts (written by the owner only, read by rules)
- *   stores/main/_batches/{batchId}   → "this batch was applied" receipts (rules forbid overwriting)
- *   storefront/{publicId}            → public catalogue of one shop (the first shop is "main")
+ *   stores/{storeId}/members/{uid}   → worker accounts (written by the owner only, read by rules)
+ *   stores/{storeId}/_batches/{id}   → "this batch was applied" receipts (rules forbid overwriting)
+ *   storefront/{publicId}            → public catalogue of one shop (+ storeId of its owner's store)
  *
  * The owner's devices read everything. A worker's device asks only for what the rules let it
  * see — its shop's catalogue and the rows it created itself — through `scope`.
@@ -17,7 +18,7 @@ import {
   serverTimestamp, setDoc, where, writeBatch, type Firestore, type FieldValue, type QueryConstraint,
 } from "firebase/firestore";
 import type { Entity } from "@/lib/types";
-import { STORE_ID } from "@/lib/firebase";
+import { currentStoreId } from "@/lib/tenancy";
 import { COUNTERS, type InflightBatch, type RemoteDoc, type Row, type Storefront, type StorefrontPatch } from "./core";
 
 export interface Remote {
@@ -47,7 +48,8 @@ function clean(data: Row): Row {
   return out;
 }
 
-export function firestoreRemote(db: Firestore, opts: { scope?: (entity: Entity) => Scope | null } = {}): Remote {
+export function firestoreRemote(db: Firestore, opts: { scope?: (entity: Entity) => Scope | null; storeId?: string } = {}): Remote {
+  const STORE_ID = opts.storeId ?? currentStoreId();
   const col = (entity: string) => collection(db, "stores", STORE_ID, entity);
   const root = doc(db, "stores", STORE_ID);
   const marker = (id: string) => doc(db, "stores", STORE_ID, "_batches", id);
@@ -168,7 +170,8 @@ export function firestoreRemote(db: Firestore, opts: { scope?: (entity: Entity) 
     },
 
     async writeStorefront(publicId, patch) {
-      const payload: Record<string, unknown> = { updatedAt: serverTimestamp() };
+      // storeId: whose storefront this is (firebase/firestore.rules let only that store's owner change it)
+      const payload: Record<string, unknown> = { updatedAt: serverTimestamp(), storeId: STORE_ID };
       if (patch.shop) payload.shop = patch.shop;
       const map = (m: Record<string, unknown | null>) =>
         Object.fromEntries(Object.entries(m).map(([k, v]) => [k, v === null ? deleteField() : v]));

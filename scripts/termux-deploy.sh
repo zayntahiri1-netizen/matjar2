@@ -10,7 +10,8 @@
 #      the Android APK/AAB and the Windows program
 #   5. publishes with the Firebase CLI: Firestore database (created on the first
 #      run, in Madrid — see firebase.json) + security rules, e-mail sign-in,
-#      the admin site and the storefront
+#      the admin site with the store page, and the storefront; gives the payment
+#      server (Supabase, free) its settings once it is set up
 #   6. copies the APK, AAB and EXE to Download/matjar1
 #
 #  Run:   FIREBASE_ACCOUNT="owner@gmail.com" bash scripts/termux-deploy.sh
@@ -23,6 +24,11 @@
 #    ADMIN_EMAILS="a@x.com,b@y.com"  accounts allowed into the shop's data
 #                                    (default: FIREBASE_ACCOUNT; remembered for next time)
 #    GH_TOKEN=...                    use this GitHub token instead of `gh auth login`
+#    PAYPAL_SETUP=1                  asks for the payment server's Supabase project (ID + access
+#                                    token) and the PayPal keys (client ID, secret, live/sandbox);
+#                                    Enter skips. The PayPal secret is typed here and sent straight
+#                                    to Supabase's secrets, never written to a file. No Blaze plan.
+#                                    Run once; later runs keep the payment server up to date.
 #  Safe to run again for every new version: finished set-up steps are skipped.
 #  Messages are in English because Termux does not draw Arabic text correctly.
 # ──────────────────────────────────────────────────────────────────────────────
@@ -58,6 +64,7 @@ command -v git   >/dev/null 2>&1 || need+=(git)
 command -v gh    >/dev/null 2>&1 || need+=(gh)
 command -v node  >/dev/null 2>&1 || need+=(nodejs-lts)
 command -v rsync >/dev/null 2>&1 || need+=(rsync)
+command -v curl  >/dev/null 2>&1 || need+=(curl)
 if [ ${#need[@]} -gt 0 ]; then pkg install -y "${need[@]}"; fi
 if ! command -v openssl >/dev/null 2>&1; then pkg install -y openssl-tool 2>/dev/null || pkg install -y openssl; fi
 if ! command -v firebase >/dev/null 2>&1; then npm install -g firebase-tools; fi
@@ -167,6 +174,114 @@ else
   ok "signing key saved as GitHub secrets (encrypted, never shown in the repository)"
 fi
 
+# ── payments: the payment server on Supabase (free) and the PayPal keys — asked only with PAYPAL_SETUP=1 ──
+# Kept on this phone for later runs (never pushed): the Supabase project and token, the PayPal client
+# ID, live/sandbox and webhook ID, and the billing robot (the Firebase account the payment server
+# writes the paid months with). The PayPal secret stays in memory and goes to Supabase's secrets.
+PAYPAL_FILE="$KEYS/paypal.env"
+SB_FILE="$KEYS/supabase.env"
+ROBOT_FILE="$KEYS/robot.env"
+kv() { [ -f "$1" ] && sed -n "s/^$2=//p" "$1" | head -n1 || true; }
+PP_ID="$(kv "$PAYPAL_FILE" PP_ID)"; PP_ENV="$(kv "$PAYPAL_FILE" PP_ENV)"; PP_WEBHOOK="$(kv "$PAYPAL_FILE" PP_WEBHOOK)"; PP_SECRET=""
+SB_REF="$(kv "$SB_FILE" SB_REF)"; SB_TOKEN="$(kv "$SB_FILE" SB_TOKEN)"
+RB_EMAIL="$(kv "$ROBOT_FILE" RB_EMAIL)"; RB_PASSWORD="$(kv "$ROBOT_FILE" RB_PASSWORD)"; RB_UID="$(kv "$ROBOT_FILE" RB_UID)"
+[ "$PP_ENV" = sandbox ] || PP_ENV=live
+PAYMENTS_CHANGED=0
+# curl with an Authorization header kept off the command line (a file only this account can read, removed at once)
+CURL_CFG="$KEYS/.curl-header"
+hdr_curl() {
+  local h="$1" rc=0
+  shift
+  ( umask 077; printf 'header = "%s"\n' "$h" > "$CURL_CFG" )
+  curl -sS -m 30 -K "$CURL_CFG" "$@" || rc=$?
+  rm -f "$CURL_CFG"
+  return $rc
+}
+sb_api() { hdr_curl "Authorization: Bearer $SB_TOKEN" "$@"; }
+pp_api() { if [ "$PP_ENV" = sandbox ]; then echo "https://api-m.sandbox.paypal.com"; else echo "https://api-m.paypal.com"; fi; }
+# a PayPal access token; the keys go to curl on its standard input, not on the command line
+pp_token() {
+  printf 'user = "%s:%s"\n' "$PP_ID" "$PP_SECRET" \
+    | curl -sS -m 30 -K - -d grant_type=client_credentials "$(pp_api)/v1/oauth2/token" 2>/dev/null \
+    | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{process.stdout.write(JSON.parse(s).access_token||"")}catch{}})'
+}
+if [ "${PAYPAL_SETUP:-0}" = 1 ]; then
+  echo "  Payment server (Supabase, free): supabase.com → your project → Project Settings → General → Project ID"
+  echo "  (or paste the project's address, https://….supabase.co). Press Enter without typing to keep payments by hand for now."
+  read -r -p "  Supabase Project ID: " in_ref || in_ref=""
+  # the ID alone, or taken out of https://<id>.supabase.co or supabase.com/dashboard/project/<id>
+  in_ref="$(printf '%s' "$in_ref" | tr -d ' \r\n' | tr '[:upper:]' '[:lower:]' \
+    | sed -E 's|^https?://||; s|^([a-z]{20})\.supabase\.co([/?].*)?$|\1|; s|^(www\.)?supabase\.com/dashboard/project/([a-z]{20})([/?].*)?$|\2|')"
+  if [ -n "$in_ref" ]; then
+    # Termux's regular expressions (Android's) refuse repeat counts above 255: keep every {m,n} at 255 or less
+    [[ "$in_ref" =~ ^[a-z]{20}$ ]] || fail "that is not a Supabase Project ID (20 small letters)."
+    read -r -s -p "  Supabase access token, starts with sbp_ (hidden while you type): " in_tok || in_tok=""
+    echo
+    in_tok="$(printf '%s' "$in_tok" | tr -d ' \r\n')"
+    [[ "$in_tok" =~ ^sbp_[A-Za-z0-9_.-]+$ ]] && [ "${#in_tok}" -ge 24 ] && [ "${#in_tok}" -le 400 ] \
+      || fail "that is not a Supabase access token (it starts with sbp_)."
+    SB_TOKEN="$in_tok"
+    grep -q "\"$in_ref\"" <<<"$(sb_api "https://api.supabase.com/v1/projects/$in_ref" 2>/dev/null || true)" \
+      || fail "Supabase refused this token for the project $in_ref — check both, then run again."
+    # the token must also reach the project's functions and save its settings (this one is saved again later anyway)
+    sb_ok() { [[ "$(sb_api -o /dev/null -w '%{http_code}' "$@" 2>/dev/null || true)" =~ ^20[0-9]$ ]]; }
+    { sb_ok "https://api.supabase.com/v1/projects/$in_ref/functions" \
+      && printf '[{"name":"FIREBASE_PROJECT_ID","value":"%s"}]' "$PROJECT" \
+        | sb_ok -X POST -H 'Content-Type: application/json' --data-binary @- "https://api.supabase.com/v1/projects/$in_ref/secrets"; } \
+      || fail "this token cannot deploy the payment server or save its settings — make a new one with Full access for this project (docs/DEPLOY.md, section 13), then run again."
+    SB_REF="$in_ref"
+    ( umask 077; printf 'SB_REF=%s\nSB_TOKEN=%s\n' "$SB_REF" "$SB_TOKEN" > "$SB_FILE" )
+    PAYMENTS_CHANGED=1
+    ok "Supabase project $SB_REF"
+
+    echo "  PayPal keys: developer.paypal.com → Apps & Credentials → Live → your app (REST API)."
+    read -r -p "  PayPal Client ID (Enter = later): " in_id || in_id=""
+    in_id="$(printf '%s' "$in_id" | tr -d ' \r\n')"
+    if [ -n "$in_id" ]; then
+      [[ "$in_id" =~ ^[A-Za-z0-9_-]{20,200}$ ]] || fail "that is not a PayPal Client ID (letters, digits, - and _ only)."
+      read -r -s -p "  PayPal Secret (hidden while you type): " in_secret || in_secret=""
+      echo
+      in_secret="$(printf '%s' "$in_secret" | tr -d ' \r\n')"
+      [[ "$in_secret" =~ ^[A-Za-z0-9_-]{20,200}$ ]] || fail "that is not a PayPal Secret — run again with PAYPAL_SETUP=1."
+      read -r -p "  live or sandbox (test money) [live]: " in_env || in_env=""
+      in_env="$(printf '%s' "$in_env" | tr '[:upper:]' '[:lower:]' | tr -d ' \r\n')"
+      [ "$in_env" = sandbox ] && in_env=sandbox || in_env=live
+      if [ "$in_id" != "$PP_ID" ] || [ "$in_env" != "$PP_ENV" ]; then PP_WEBHOOK=""; fi   # other keys: other webhook
+      PP_ID="$in_id"; PP_SECRET="$in_secret"; PP_ENV="$in_env"
+      [ -n "$(pp_token)" ] || fail "PayPal refused these keys in $PP_ENV mode — check the Client ID, the Secret and live/sandbox, then run again."
+      ok "PayPal keys accepted ($PP_ENV)"
+    else
+      [ -n "$PP_ID" ] && ok "PayPal keys unchanged ($PP_ENV)" || warn "no PayPal keys yet: the payment server waits for them (PAYPAL_SETUP=1 later)"
+    fi
+  else
+    [ -n "$SB_REF" ] && ok "payment server unchanged (Supabase $SB_REF)" || ok "payments by hand in the platform panel (Supabase and PayPal skipped)"
+  fi
+elif [ -n "$SB_REF" ]; then
+  ok "payment server on Supabase $SB_REF${PP_ID:+, PayPal $PP_ENV} — to change it: PAYPAL_SETUP=1"
+else
+  ok "payments by hand in the platform panel — for PayPal payments: PAYPAL_SETUP=1"
+fi
+BILLING_URL=""
+if [ -n "$SB_REF" ] && [ -n "$SB_TOKEN" ]; then
+  # GitHub Actions deploys the payment server and builds the website with its address
+  BILLING_URL="https://$SB_REF.supabase.co/functions/v1/billing"
+  if [ "$PAYMENTS_CHANGED" = 1 ] || ! grep -q '^SUPABASE_ACCESS_TOKEN' <<<"$SECRETS"; then
+    printf '%s' "$SB_TOKEN" | gh secret set SUPABASE_ACCESS_TOKEN -R "$REPO"
+  fi
+  GH_VARS="$(gh variable list -R "$REPO" 2>/dev/null || true)"
+  if ! grep -qE "^SUPABASE_PROJECT_REF[[:space:]]+$SB_REF([[:space:]]|$)" <<<"$GH_VARS"; then
+    gh variable set SUPABASE_PROJECT_REF -R "$REPO" --body "$SB_REF"
+    PAYMENTS_CHANGED=1
+  fi
+  if ! grep -qE "^BILLING_URL[[:space:]]+$BILLING_URL([[:space:]]|$)" <<<"$GH_VARS"; then
+    gh variable set BILLING_URL -R "$REPO" --body "$BILLING_URL"
+    PAYMENTS_CHANGED=1
+  fi
+  # GitHub turns off daily workflows in a repository without new commits for 60 days: turn the wake-up on again
+  gh workflow enable keepalive.yml -R "$REPO" >/dev/null 2>&1 || true
+  ok "GitHub Actions knows the payment server: $BILLING_URL"
+fi
+
 # ── 3. push the release ───────────────────────────────────────────────────────
 step 3/6 "Push to GitHub"
 mkdir -p "$WORK"
@@ -182,10 +297,12 @@ if [ "$SRC" != "$WORK" ]; then
     "$SRC/" "$WORK/"
 fi
 git -C "$WORK" add -A
+NEW_COMMIT=0
 if git -C "$WORK" diff --cached --quiet; then
   ok "no code changes since the last release"
 else
   git -C "$WORK" commit -q -m "Release $(date '+%Y-%m-%d %H:%M')"
+  NEW_COMMIT=1
   ok "committed $(git -C "$WORK" rev-parse --short HEAD)"
 fi
 gitgh push -q "https://github.com/$REPO.git" HEAD:main || fail "GitHub refused the upload (the workflow permission is needed)."
@@ -196,8 +313,21 @@ ok "github.com/$REPO @ ${SHA:0:7}"
 step 4/6 "GitHub Actions build (about 10 minutes)"
 run_for_commit() { gh run list -R "$REPO" --workflow build.yml --commit "$SHA" --limit 1 --json databaseId -q '.[0].databaseId' 2>/dev/null || true; }
 RUN_ID=""
+if [ "$PAYMENTS_CHANGED" = 1 ] && [ "$NEW_COMMIT" = 0 ]; then
+  # same code, new payment settings: build again so the website and the payment server get them
+  before="$(run_for_commit)"
+  gh workflow run build.yml -R "$REPO" --ref main >/dev/null 2>&1 || true
+  for _ in $(seq 1 36); do
+    sleep 5
+    RUN_ID="$(run_for_commit)"
+    [ -n "$RUN_ID" ] && [ "$RUN_ID" != "$before" ] && break
+    RUN_ID=""
+  done
+  if [ -n "$RUN_ID" ]; then ok "new build $RUN_ID for the payment settings"
+  else warn "no new build started: the website keeps its old payment settings until the next release"; fi
+fi
 # the last successful build still fits when only this script or the guide changed since it: no new wait
-LAST="$(gh run list -R "$REPO" --workflow build.yml --branch main --status success --limit 1 --json databaseId,headSha -q '.[0] | "\(.databaseId) \(.headSha)"' 2>/dev/null || true)"
+LAST="$( [ -n "$RUN_ID" ] || [ "$PAYMENTS_CHANGED" = 1 ] || gh run list -R "$REPO" --workflow build.yml --branch main --status success --limit 1 --json databaseId,headSha -q '.[0] | "\(.databaseId) \(.headSha)"' 2>/dev/null || true)"
 if [ -n "$LAST" ] && [ "$LAST" != "null null" ]; then
   LAST_ID="${LAST%% *}"
   LAST_SHA="${LAST##* }"
@@ -227,6 +357,15 @@ fi
 echo "  Keep Termux open until \"Done.\" — if Android stops it, run the same command again: it continues from here."
 gh run watch "$RUN_ID" -R "$REPO" --interval 20 || true
 gh run view "$RUN_ID" -R "$REPO" --json jobs -q '.jobs[] | "  • \(.name): \(.conclusion)"' || true
+if [ -n "$SB_REF" ]; then
+  pay_job="$(gh run view "$RUN_ID" -R "$REPO" --json jobs -q '.jobs[] | select(.name | startswith("Payment server")) | "\(.databaseId) \(.conclusion)"' 2>/dev/null | head -n1 || true)"
+  if [ "${pay_job##* }" = failure ]; then
+    warn "the payment server was not deployed to Supabase this time. Usual cause: the Supabase access token expired or lacks Full access — make a new one (docs/DEPLOY.md, section 13, screen 1) and run again with PAYPAL_SETUP=1. GitHub says:"
+    { gh run view -R "$REPO" --job "${pay_job%% *}" --log-failed 2>/dev/null || true; } \
+      | cut -f3- | sed -E 's/^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z ?//' | grep -v -E '^[[:space:]]*$' \
+      | tail -n 12 | sed 's/^/      /' || true
+  fi
+fi
 
 REL="$WORK/.release"
 rm -rf "$REL"
@@ -277,9 +416,81 @@ else
   warn "signing fingerprint unknown — links to the site will open in the browser instead of the app"
 fi
 
-fb deploy --only firestore --non-interactive   # turns on Firestore and creates the database the first time
 fb deploy --only auth --non-interactive \
   || warn "e-mail sign-in was not switched on automatically — Firebase console → Authentication → Get started → Email/Password → Enable → Save"
+
+# the billing robot: the Firebase account the payment server writes the paid months with (rules: isBillingRobot)
+API_KEY="$(sed -n 's/.*apiKey: "\(AIza[0-9A-Za-z_-]*\)".*/\1/p' src/lib/firebase.ts | head -n1)"
+idtk() {   # $1 = accounts:signUp | accounts:signInWithPassword; the JSON body (with the password) on stdin
+  curl -sS -m 30 -H 'Content-Type: application/json' -H "Referer: https://$ADMIN_SITE.web.app/" --data-binary @- \
+    "https://identitytoolkit.googleapis.com/v1/$1?key=$API_KEY" 2>/dev/null || true
+}
+json_get() { node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const v=process.argv[1].split(".").reduce((o,k)=>o?.[k],JSON.parse(s));process.stdout.write(v==null?"":String(v))}catch{}})' "$1"; }
+robot_body() { printf '{"email":"%s","password":"%s","returnSecureToken":true}' "$RB_EMAIL" "$RB_PASSWORD"; }
+if [ -n "$SB_REF" ] && [ -n "$API_KEY" ]; then
+  if [ -n "$RB_UID" ] && [ "$(robot_body | idtk accounts:signInWithPassword | json_get localId)" = "$RB_UID" ]; then
+    ok "billing robot ready"
+  else
+    RB_EMAIL="billing-robot-$(openssl rand -hex 4)@robot.$PROJECT.firebaseapp.com"
+    RB_PASSWORD="$(openssl rand -hex 24)"
+    resp="$(robot_body | idtk accounts:signUp)"
+    RB_UID="$(printf '%s' "$resp" | json_get localId)"
+    if [[ "$RB_UID" =~ ^[A-Za-z0-9]{10,128}$ ]]; then
+      ( umask 077; printf 'RB_EMAIL=%s\nRB_PASSWORD=%s\nRB_UID=%s\n' "$RB_EMAIL" "$RB_PASSWORD" "$RB_UID" > "$ROBOT_FILE" )
+      ok "billing robot created"
+    else
+      warn "the billing robot was not created ($(printf '%s' "$resp" | json_get error.message)) — payments by hand until the next run"
+      RB_UID=""; RB_EMAIL=""; RB_PASSWORD=""
+    fi
+  fi
+fi
+if [ -n "$RB_UID" ]; then
+  sed -i "s|^\( *let robot = \)\[.*\];|\1['$RB_UID'];|" firebase/firestore.rules
+  grep -qF "let robot = ['$RB_UID'];" firebase/firestore.rules || fail "could not write the billing robot into firebase/firestore.rules"
+fi
+fb deploy --only firestore --non-interactive   # turns on Firestore and creates the database the first time
+
+# the payment server's settings → Supabase's secrets (straight from here, never through GitHub)
+setup_payments() {
+  [ -n "$SB_REF" ] && [ -n "$SB_TOKEN" ] || { ok "payment server: not set up (payments by hand)"; return 0; }
+  local webhook_url="$BILLING_URL/paypal-webhook" tok hooks body code cfg
+  if [ -n "$PP_SECRET" ] && [ -z "$PP_WEBHOOK" ]; then   # PayPal tells the server about every payment (backup to the app's own check)
+    tok="$(pp_token || true)"
+    if [ -n "$tok" ]; then
+      hooks="$(hdr_curl "Authorization: Bearer $tok" "$(pp_api)/v1/notifications/webhooks" 2>/dev/null || true)"
+      PP_WEBHOOK="$(printf '%s' "$hooks" | WURL="$webhook_url" node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const h=(JSON.parse(s).webhooks||[]).find(w=>w.url===process.env.WURL);process.stdout.write(h?h.id:"")}catch{}})')"
+      if [ -z "$PP_WEBHOOK" ]; then
+        body="{\"url\":\"$webhook_url\",\"event_types\":[{\"name\":\"CHECKOUT.ORDER.APPROVED\"},{\"name\":\"PAYMENT.CAPTURE.COMPLETED\"},{\"name\":\"PAYMENT.CAPTURE.REFUNDED\"},{\"name\":\"PAYMENT.CAPTURE.REVERSED\"}]}"
+        PP_WEBHOOK="$(hdr_curl "Authorization: Bearer $tok" -H 'Content-Type: application/json' -d "$body" "$(pp_api)/v1/notifications/webhooks" 2>/dev/null | json_get id || true)"
+      fi
+    fi
+    if [[ "$PP_WEBHOOK" =~ ^[A-Za-z0-9_-]{6,64}$ ]]; then ok "PayPal webhook: $PP_WEBHOOK"
+    else PP_WEBHOOK=""; warn "the PayPal webhook was not created (payments still work from the app); to retry: PAYPAL_SETUP=1"; fi
+  fi
+  [ -n "$PP_ID" ] && ( umask 077; printf 'PP_ID=%s\nPP_ENV=%s\nPP_WEBHOOK=%s\n' "$PP_ID" "$PP_ENV" "$PP_WEBHOOK" > "$PAYPAL_FILE" )
+  body="$(PROJECT="$PROJECT" API_KEY="$API_KEY" RB_EMAIL="$RB_EMAIL" RB_PASSWORD="$RB_PASSWORD" PP_ID="$PP_ID" PP_ENV="$PP_ENV" \
+    PP_WEBHOOK="${PP_WEBHOOK:-none}" PP_SECRET="$PP_SECRET" OWNERS="$owners" BROWSER="https://$PROJECT.firebaseapp.com" node -e '
+      const e = process.env;
+      const list = [["FIREBASE_PROJECT_ID", e.PROJECT], ["FIREBASE_API_KEY", e.API_KEY], ["BILLING_ROBOT_EMAIL", e.RB_EMAIL],
+        ["BILLING_ROBOT_PASSWORD", e.RB_PASSWORD], ["PAYPAL_CLIENT_ID", e.PP_ID], ["PAYPAL_ENV", e.PP_ENV], ["PAYPAL_WEBHOOK_ID", e.PP_WEBHOOK],
+        ["PLATFORM_OWNERS", e.OWNERS], ["BROWSER_URL", e.BROWSER], ["PAYPAL_CLIENT_SECRET", e.PP_SECRET]];
+      process.stdout.write(JSON.stringify(list.filter(([, v]) => v).map(([name, value]) => ({ name, value }))));')"
+  code="$(printf '%s' "$body" | sb_api -X POST -H 'Content-Type: application/json' --data-binary @- -o /dev/null -w '%{http_code}' \
+    "https://api.supabase.com/v1/projects/$SB_REF/secrets" 2>/dev/null || true)"
+  if [[ "$code" =~ ^20[0-9]$ ]]; then ok "payment server settings saved in Supabase${PP_SECRET:+ (with the PayPal secret)}"
+  else warn "Supabase refused the payment server's settings (HTTP ${code:-none}) — check the access token: PAYPAL_SETUP=1"; return 0; fi
+  # the function itself is deployed by GitHub Actions (job "Payment server")
+  for _ in 1 2 3 4; do
+    cfg="$(curl -sS -m 30 -X POST "$BILLING_URL" -H 'Content-Type: application/json' -d '{"action":"config"}' 2>/dev/null || true)"
+    grep -q '"ready":true' <<<"$cfg" && break
+    sleep 8
+  done
+  if grep -q '"ready":true' <<<"$cfg"; then ok "payment server ready: PayPal $PP_ENV"
+  elif grep -q '"ready":false' <<<"$cfg"; then warn "the payment server runs but cannot take PayPal payments yet (PayPal keys or billing robot missing): PAYPAL_SETUP=1"
+  else warn "the payment server does not answer yet — GitHub Actions deploys it (job \"Payment server\"): github.com/$REPO/actions"; fi
+}
+setup_payments
+
 fb deploy --only hosting --non-interactive -m "release ${SHA:0:7}"
 git -C "$WORK" checkout -q -- firebase/firestore.rules   # keep the owners out of the repository copy
 
@@ -306,6 +517,8 @@ fi
 
 printf '\n\033[1;32mDone.\033[0m\n'
 printf '  Shop (website, Android app, Windows program): https://%s.web.app\n' "$ADMIN_SITE"
+printf '  Store page (pictures, videos, prices):        https://%s.web.app/store\n' "$ADMIN_SITE"
 printf '  Public storefront:                            https://%s.web.app\n' "$STORE_SITE"
+printf '  Subscribers, prices, payments by hand:        the Platform page in the app (owner only)\n'
 printf '  First time: open the shop site → "Create the owner account" with %s,\n' "${list[0]}"
 printf '  tap the link in the confirmation e-mail, then choose an empty or a demo store.\n'

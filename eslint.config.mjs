@@ -4,5 +4,6 @@ import nextCoreWebVitals from "eslint-config-next/core-web-vitals";
 export default defineConfig([
   // Keep the starter on the flat config export that actually runs under the pinned ESLint/Next toolchain.
   ...nextCoreWebVitals,
-  globalIgnores([".next/**", "out/**", "build/**", "next-env.d.ts"]),
+  // supabase/: the payment server runs in Deno (Supabase Edge Functions); its tests run with node --test
+  globalIgnores([".next/**", "out/**", "build/**", "next-env.d.ts", "supabase/**"]),
 ]);
