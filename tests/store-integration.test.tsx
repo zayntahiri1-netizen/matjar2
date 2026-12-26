@@ -11,7 +11,7 @@ import { JSDOM } from "jsdom";
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
 import { AuthContext, type AuthApi, type AuthUser } from "../src/lib/auth";
-import { StoreProvider, useStore, type StoreApi } from "../src/lib/store";
+import { StoreProvider, useStore, type SaleResult, type StoreApi } from "../src/lib/store";
 import { FakeServer } from "./fake-remote";
 import { SyncEngine } from "../src/lib/sync/engine";
 import { buildEmptySnapshot, buildSeedSnapshot } from "../src/lib/seed";
@@ -319,6 +319,94 @@ test("wiping a store that started as the demo keeps its shop, what the owner typ
     await wait(60);
     assert.ok(!server.row("products", "prd-001"), "the demo did not come back");
     assert.equal(server.row("staff", "stf-ali")!.uid, "w1");
+  } finally {
+    await act(async () => w.root.unmount());
+    desk.detach();
+  }
+});
+
+test("next-visit coupons: earned by an invoice, used once, freed by a void, cancelled by a void or a return, used by a worker", async () => {
+  const { server, desk } = await seededServer();
+  const owner = await mount(server, OWNER);
+  const api = owner.api;
+  const line = (unit: "box" | "kg", qty: number) => ({
+    id: `l-${Math.random()}`, productId: "dates", name: "تمر", unit, factor: unit === "box" ? 5 : 1,
+    displayQty: qty, price: unit === "box" ? 145 : 45, cost: 30, discount: 0,
+  });
+  const sale = (lines: ReturnType<typeof line>[], extra: Partial<Parameters<StoreApi["recordSale"]>[0]> = {}) =>
+    ({ lines, discount: 0, discountIsPct: false, customerId: null, customerName: null, received: 10000, card: 0, ...extra });
+  let ids: string[] = [];
+  try {
+    await until(() => api()?.status === "online", "online");
+    await until(() => server.row("shops", "shop-main")?.shopId === "shop-main", "shop migrated");
+    // two levels: from 100 → 5 %, from 300 → 10 % at most 20 on a next purchase of 100 or more; 30 days
+    await act(async () => {
+      const shop = api().lists!.shops[0];
+      api().upsert("shops", { ...shop, coupons: { enabled: true, days: 30, chain: false, tiers: [
+        { minSpend: 100, kind: "pct", value: 5 }, { minSpend: 300, kind: "pct", value: 10, maxDiscount: 20, minNext: 100 },
+      ] } } as unknown as Record<string, unknown>);
+    });
+    await until(() => Boolean((server.row("shops", "shop-main") as { coupons?: { enabled?: boolean } } | undefined)?.coupons?.enabled), "rule in the cloud");
+
+    // 1) 2 boxes + 1 kg = 335.00 reaches the 300 level
+    let first: SaleResult | null = null;
+    await act(async () => { first = api().recordSale(sale([line("box", 2), line("kg", 1)])); });
+    const a = first! as SaleResult;
+    assert.equal(a.total, 335);
+    const c = a.coupon!;
+    assert.deepEqual([c.kind, c.value, c.maxDiscount, c.minNext, c.earnedOn, c.invoiceNo], ["pct", 10, 20, 100, 300, a.ref]);
+    await until(() => Boolean(server.row("coupons", c.id)) && api().pending.length === 0, "coupon in the cloud");
+    ids.push(a.saleId);
+
+    // 2) 90.00 is under its 100 minimum: refused; box + 2.5 kg = 257.50 → 10 % = 25.75, at most 20 → 237.50
+    await act(async () => { assert.equal(api().recordSale(sale([line("kg", 2)], { couponId: c.id })), null); });
+    let second: SaleResult | null = null;
+    await act(async () => { second = api().recordSale(sale([line("box", 1), line("kg", 2.5)], { couponId: c.id, discount: 50, discountIsPct: true })); });
+    const b = second! as SaleResult;
+    assert.equal(b.sale.subtotal, 257.5);
+    assert.equal(b.sale.discount, 20, "the coupon, not the 50 % typed by hand");
+    assert.equal(b.total, 237.5);
+    assert.equal(b.items.reduce((x, i) => x + (i.net ?? 0), 0), 237.5, "the lines' shares add up to what was paid");
+    assert.equal(b.sale.couponCode, c.code);
+    assert.equal(b.coupon, null, "an invoice that used a coupon earns none (not chained)");
+    await until(() => server.row("coupons", c.id)?.usedBy === b.saleId && api().pending.length === 0, "used in the cloud");
+    assert.equal(server.row("coupons", c.id)!.usedInvoice, b.ref);
+    await act(async () => { assert.equal(api().recordSale(sale([line("box", 1)], { couponId: c.id })), null, "once only"); });
+
+    // 3) voiding the sale that used it frees it; voiding the invoice that earned it cancels it
+    await act(async () => { assert.ok(api().voidSale(b.saleId, "test")); });
+    await until(() => server.row("coupons", c.id)?.usedBy === null && api().pending.length === 0, "freed in the cloud");
+    await act(async () => { assert.ok(api().voidSale(a.saleId, "test")); });
+    await until(() => server.row("coupons", c.id)?.voided === true && api().pending.length === 0, "cancelled in the cloud");
+    await act(async () => { assert.equal(api().recordSale(sale([line("box", 1)], { couponId: c.id })), null, "a cancelled coupon"); });
+
+    // 4) returned below its level: 335 − 145 = 190 < 300 → cancelled
+    let third: SaleResult | null = null;
+    await act(async () => { third = api().recordSale(sale([line("box", 2), line("kg", 1)])); });
+    const d = third! as SaleResult;
+    const boxLine = d.items.find((i) => i.unit === "box")!;
+    await act(async () => { assert.ok(api().recordReturn(d.saleId, [{ itemId: boxLine.id, displayQty: 1 }], "عيب", "cash")); });
+    await until(() => server.row("coupons", d.coupon!.id)?.voided === true && api().pending.length === 0, "returned below its level");
+    assert.equal(api().snap!.sales.find((x) => x.status === "return")!.couponId, null, "a return carries no coupon");
+
+    // 5) an invoice by the owner; a worker of the same shop uses its coupon
+    let fourth: SaleResult | null = null;
+    await act(async () => { fourth = api().recordSale(sale([line("box", 3)])); }); // 435
+    ids = [(fourth! as SaleResult).coupon!.id];
+    await until(() => Boolean(server.row("coupons", ids[0])) && api().pending.length === 0, "owner's coupon in the cloud");
+  } finally {
+    await act(async () => owner.root.unmount());
+  }
+  const member: Member = { uid: "w1", shopId: "shop-main", staffId: "stf-w1", username: "ali", name: "علي", role: "cashier", perms: CASHIER_PERMS, active: true, createdAt: "", updatedAt: "" };
+  const w = await mount(server, { uid: "w1", email: "ali.main@staff.x", verified: false, worker: true }, member);
+  try {
+    await until(() => w.api()?.status === "online" && w.api().snap!.coupons.some((x) => x.id === ids[0]), "the worker sees the shop's coupons");
+    let res: SaleResult | null = null;
+    await act(async () => { res = w.api().recordSale(sale([line("kg", 4)], { couponId: ids[0] })); }); // 180 → −18
+    const r = res! as SaleResult;
+    assert.equal(r.sale.discount, 18);
+    assert.equal(r.total, 162);
+    await until(() => server.row("coupons", ids[0])?.usedByUid === "w1" && w.api().pending.length === 0, "used by the worker in the cloud");
   } finally {
     await act(async () => w.root.unmount());
     desk.detach();

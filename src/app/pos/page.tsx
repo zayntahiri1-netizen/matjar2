@@ -4,8 +4,10 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useI18n } from "@/lib/i18n";
 import { useStore } from "@/lib/store";
 import { MARGIN_PRESETS, amountLine, cartTotals, costFromMargin, factorFor, freeLine, isAdHoc, isMeasured, lineFrom, lineTotal, needsSellChoice, priceFor, profitOf, qtyForAmount, quickCash, sellOptions, stockIn, unitOptions, type SellOption } from "@/lib/cart";
-import { decimalInput, round2, round3 } from "@/lib/money";
-import type { CartLine, Product, Sale, SaleItem, SaleTab } from "@/lib/types";
+import { decimalInput, round2, round3, sum2 } from "@/lib/money";
+import type { CartLine, Coupon, Product, Sale, SaleItem, SaleTab } from "@/lib/types";
+import { couponDiscount, couponProblem, localDay, looksLikeCoupon, normalizeCouponCode, saleTotals, type CouponProblem } from "@/lib/coupons";
+import { Receipt, useCouponLines } from "@/components/Receipt";
 import Link from "next/link";
 import { FAMILIES, UNITS, unitDef, unitSymbol } from "@/lib/units";
 import { Badge, Button, Card, EmptyState, Field, Icon, IconButton, Input, Keypad, Modal, SearchInput, Segmented, Select, Sheet, cx } from "@/components/ui";
@@ -15,7 +17,7 @@ import { nativePrint, nativeScan, nativeShare, useBarcodeScanner } from "@/lib/n
 type PayMode = "cash" | "credit" | "split" | null;
 
 export default function POSPage() {
-  const { t, money, num, qtyNum, lang, numbering, unitName } = useI18n();
+  const { t, money, num, qtyNum, lang, numbering, unitName, date } = useI18n();
   const {
     snap, tabs, activeTabId, setActiveTab, newTab, closeTab, renameTab, updateTab, addLine, updateLine,
     removeLine, clearTab, recordSale, openProduct, currentStaffId, setCurrentStaff, notify, device, session, can, isOwner,
@@ -34,7 +36,9 @@ export default function POSPage() {
   // a product sold several ways (5 kg box at 145, by the kg at 45, or "10 dirhams of it"): ask how
   const [chooseFor, setChooseFor] = useState<{ p: Product; variant: string | null } | null>(null);
   const [scanOpen, setScanOpen] = useState(false);
-  const [done, setDone] = useState<{ sale: Sale; items: SaleItem[]; change: number; toDebt: number } | null>(null);
+  const [done, setDone] = useState<{ sale: Sale; items: SaleItem[]; change: number; toDebt: number; coupon: Coupon | null } | null>(null);
+  // the next-visit coupon window: null closed, "" empty, or the code the scanner read
+  const [couponCode, setCouponCode] = useState<string | null>(null);
   const [pinGate, setPinGate] = useState(false);
   const [freeOpen, setFreeOpen] = useState(false);
   const searchRef = useRef<HTMLInputElement>(null);
@@ -48,7 +52,22 @@ export default function POSPage() {
   const seeCost = worker ? can("seeCost") : staff ? staff.perms.seeCost : true;
   const canDebt = worker ? can("canManageDebt") : true;
   const shop = snap?.shop;
-  const totals = cartTotals(tab?.lines ?? [], tab?.discount ?? 0, Boolean(tab?.discountIsPct), Boolean(shop?.taxEnabled), shop?.taxRate ?? 0);
+  /** A sale's totals with its coupon — only while the coupon can really be used (else the screen says why). */
+  const tabTotals = useCallback((tb: SaleTab | undefined) => {
+    const lines = tb?.lines ?? [];
+    const cp = tb?.couponId ? snap?.coupons.find((x) => x.id === tb.couponId) ?? null : null;
+    const problem: CouponProblem | null = tb?.couponId
+      ? couponProblem(cp, { shopId: shop?.id ?? "", subtotal: sum2(lines.map(lineTotal)), today: localDay() })
+      : null;
+    const T = saleTotals(lines, {
+      discount: tb?.discount ?? 0, discountIsPct: Boolean(tb?.discountIsPct), coupon: cp && !problem ? cp : null,
+      taxEnabled: Boolean(shop?.taxEnabled), taxRate: shop?.taxRate ?? 0,
+    });
+    return { ...T, coupon: cp, couponIssue: problem };
+  }, [snap, shop]);
+  const totals = tabTotals(tab);
+  // the coupon button shows where the owner uses next-visit discounts
+  const couponsOn = Boolean(shop?.coupons?.enabled) || Boolean(snap?.coupons.length);
 
   const products = useMemo(() => {
     if (!snap) return [];
@@ -133,6 +152,17 @@ export default function POSPage() {
     [add],
   );
 
+  /** Why a coupon cannot go on this sale, in words for the cashier. */
+  const couponIssueText = useCallback((problem: CouponProblem, c: Coupon | null) => {
+    switch (problem) {
+      case "used": return t("cpn.err.used", { d: c?.usedAt ? date(c.usedAt, "short") : "", inv: c?.usedInvoice ?? "" });
+      case "expired": return t("cpn.err.expired", { d: c ? date(`${c.expiresOn}T12:00:00`, "short") : "" });
+      case "minNext": return t("cpn.err.minNext", { x: money(c?.minNext ?? 0) });
+      case "voided": return t("cpn.err.voided", { inv: c?.invoiceNo ?? "" });
+      default: return t("cpn.err.missing");
+    }
+  }, [t, date, money]);
+
   /**
    * `received` = cash handed over (more than the invoice: change, or — for a customer, when chosen —
    * a payment on his old debt), `card` = card / transfer.
@@ -140,6 +170,13 @@ export default function POSPage() {
   const finish = useCallback(
     (mode: Exclude<PayMode, null>, received: number, card: number, customerId: string | null, excessToDebt = false) => {
       if (!tab || !snap || !tab.lines.length) return;
+      if (tab.couponId && totals.couponIssue) {
+        notify(couponIssueText(totals.couponIssue, totals.coupon), "err");
+        // a coupon that can never be used again leaves the sale; one short of its minimum stays
+        if (totals.couponIssue !== "minNext") updateTab(tab.id, { couponId: null });
+        setPayMode(null);
+        return;
+      }
       const customer = snap.customers.find((c) => c.id === customerId) ?? null;
       const credit = round2(Math.max(0, totals.total - Math.min(card, totals.total) - received));
       if (credit > 0 && !customer) {
@@ -154,17 +191,18 @@ export default function POSPage() {
         lines: tab.lines, discount: tab.discount, discountIsPct: tab.discountIsPct,
         customerId: customer?.id ?? null, customerName: customer?.name ?? null, note: tab.note,
         received, card, excessToDebt: excessToDebt && Boolean(customer) && canDebt, tabLabel: tab.label,
+        couponId: tab.couponId ?? null,
       });
       if (!res) { notify(t("pos.customerRequired"), "warn"); return; }
       void mode;
-      setDone({ sale: res.sale, items: res.items, change: res.change, toDebt: res.toDebt });
+      setDone({ sale: res.sale, items: res.items, change: res.change, toDebt: res.toDebt, coupon: res.coupon });
       clearTab(tab.id);
       setPayMode(null);
       setCartOpen(false);
       setReceived("");
       notify(`${t("pos.done")} · ${res.ref}${res.change > 0 ? ` · ${t("pos.change")} ${money(res.change)}` : ""}`);
     },
-    [tab, snap, totals, recordSale, clearTab, notify, t, money, canDebt],
+    [tab, snap, totals, recordSale, clearTab, notify, t, money, canDebt, updateTab, couponIssueText],
   );
 
   /* deep link: /pos?free=1 opens the open-amount (no product) dialog */
@@ -203,6 +241,7 @@ export default function POSPage() {
       (code: string) => {
         const s2 = snapRef.current;
         if (!s2) return;
+        if (looksLikeCoupon(code)) { setCouponCode(code); return; }
         const found = s2.products.find((p) => p.barcode === code || p.code === code || p.sku === code);
         if (found) {
           pick(found);
@@ -233,7 +272,7 @@ export default function POSPage() {
       <div className="no-print flex items-center gap-1.5 border-b border-ink-100 bg-white/80 px-2 py-1.5 glass sm:px-3 dark:border-white/[0.07] dark:bg-ink-900/60">
         <div className="thin-scroll flex flex-1 items-center gap-1.5 overflow-x-auto">
           {tabs.map((tb) => {
-            const tt = cartTotals(tb.lines, tb.discount, tb.discountIsPct, Boolean(shop?.taxEnabled), shop?.taxRate ?? 0);
+            const tt = tabTotals(tb);
             const active = tb.id === tab.id;
             return (
               <div key={tb.id}
@@ -286,8 +325,9 @@ export default function POSPage() {
               <SearchInput
                 value={query} onChange={setQuery} placeholder={t("pos.search")} className="flex-1"
                 onEnter={() => {
+                  if (looksLikeCoupon(query)) { setCouponCode(query.trim()); setQuery(""); return; }
                   const exact = products.find((p) => p.barcode === query.trim() || p.sku?.toLowerCase() === query.trim().toLowerCase() || p.code === query.trim());
-                  if (exact) { add(exact); setQuery(""); }
+                  if (exact) { pick(exact); setQuery(""); }
                 }}
                 right={<kbd className="hidden rounded border border-ink-200 px-1.5 text-[10px] font-bold text-ink-400 sm:block">/</kbd>}
               />
@@ -410,6 +450,8 @@ export default function POSPage() {
           <CartPanel
             tab={tab} totals={totals} t={t} money={money} num={num} qtyNum={qtyNum} lang={lang} numbering={numbering === "arabic"}
             customers={snap.customers} staff={staff} canDiscount={canDiscount} seeCost={seeCost} shopCurrency={shop?.currency ?? "MAD"}
+            coupon={totals.coupon} couponIssue={totals.couponIssue ? couponIssueText(totals.couponIssue, totals.coupon) : null} couponsOn={couponsOn}
+            onCoupon={() => setCouponCode("")} onRemoveCoupon={() => updateTab(tab.id, { couponId: null })}
             onUpdateTab={(patch) => updateTab(tab.id, patch)}
             onLine={(l) => setEditLine(l)}
             onRemove={(id) => removeLine(tab.id, id)}
@@ -444,6 +486,8 @@ export default function POSPage() {
           tab={tab} totals={totals} t={t} money={money} num={num} qtyNum={qtyNum} lang={lang} numbering={numbering === "arabic"}
           customers={snap.customers} staff={staff} canDiscount={canDiscount} seeCost={seeCost} shopCurrency={shop?.currency ?? "MAD"}
           embedded
+          coupon={totals.coupon} couponIssue={totals.couponIssue ? couponIssueText(totals.couponIssue, totals.coupon) : null} couponsOn={couponsOn}
+          onCoupon={() => setCouponCode("")} onRemoveCoupon={() => updateTab(tab.id, { couponId: null })}
           onUpdateTab={(patch) => updateTab(tab.id, patch)}
           onLine={(l) => setEditLine(l)}
           onRemove={(id) => removeLine(tab.id, id)}
@@ -484,6 +528,18 @@ export default function POSPage() {
         </div>
       </Modal>
 
+      {/* ── next-visit coupon: type or scan the code from an earlier invoice ─── */}
+      {couponCode !== null ? (
+        <CouponModal initial={couponCode} coupons={snap.coupons} shopId={shop?.id ?? ""} subtotal={totals.subtotal}
+          issueText={couponIssueText}
+          onClose={() => setCouponCode(null)}
+          onApply={(c) => {
+            updateTab(tab.id, { couponId: c.id });
+            setCouponCode(null);
+            notify(t("cpn.applied", { code: c.code }));
+          }} />
+      ) : null}
+
       {/* ── how is it sold: a pack, by weight, or an amount ─────── */}
       {chooseFor ? (
         <SellChooser key={`${chooseFor.p.id}-${chooseFor.variant ?? ""}`} p={chooseFor.p} variant={chooseFor.variant}
@@ -493,6 +549,7 @@ export default function POSPage() {
       {/* ── barcode scanner ──────────────────────────────────── */}
       <Scanner open={scanOpen} onClose={() => setScanOpen(false)} onCode={(code) => {
         const p = snap.products.find((x) => x.barcode === code);
+        if (looksLikeCoupon(code)) { setScanOpen(false); setCouponCode(code); return; }
         if (p) { setScanOpen(false); pick(p); notify(`${p.emoji} ${p.name}`); }
         else { setQuery(code); setScanOpen(false); notify(t("pos.noResults"), "warn"); }
       }} t={t} />
@@ -585,7 +642,13 @@ function ProductTile({ p, onAdd, money, num, lowStock }: { p: Product; onAdd: ()
 
 type CartPanelProps = {
   tab: SaleTab;
-  totals: ReturnType<typeof cartTotals>;
+  totals: ReturnType<typeof cartTotals> & { couponDiscount: number };
+  /** the next-visit coupon on this sale, and why it cannot be used now (null: it is used) */
+  coupon: Coupon | null;
+  couponIssue: string | null;
+  couponsOn: boolean;
+  onCoupon: () => void;
+  onRemoveCoupon: () => void;
   t: (k: string, v?: Record<string, string | number>) => string;
   money: (v: number, o?: { currency?: string; sign?: boolean }) => string;
   num: (v: number, d?: number) => string;
@@ -606,7 +669,7 @@ type CartPanelProps = {
   onClear: () => void;
 };
 
-function CartPanel({ tab, totals, t, money, num, customers, canDiscount, seeCost, embedded, onUpdateTab, onLine, onRemove, onQty, onPay, onClear }: CartPanelProps) {
+function CartPanel({ tab, totals, t, money, num, customers, canDiscount, seeCost, embedded, onUpdateTab, onLine, onRemove, onQty, onPay, onClear, coupon, couponIssue, couponsOn, onCoupon, onRemoveCoupon }: CartPanelProps) {
   const [custOpen, setCustOpen] = useState(false);
   const { secondaryCurrency, fxRate } = useI18n();
   return (
@@ -657,7 +720,19 @@ function CartPanel({ tab, totals, t, money, num, customers, canDiscount, seeCost
       <div className="sticky bottom-0 z-20 shrink-0 border-t border-ink-100 bg-ink-50/95 px-3 py-2.5 shadow-[0_-10px_24px_-18px_rgba(11,28,49,.85)] glass dark:border-white/[0.07] dark:bg-ink-900/95">
         <div className="space-y-1 text-[12px]">
           <Row label={t("pos.subtotal")} value={money(totals.subtotal)} />
-          {canDiscount ? (
+          {coupon ? (
+            // a coupon replaces the manual discount (they are not added together)
+            <div className={cx("flex items-center gap-2 rounded-xl px-2 py-1.5", couponIssue ? "bg-rose-50 dark:bg-rose-500/10" : "bg-mint-500/10")}>
+              <Icon name="tag" size={14} className={couponIssue ? "shrink-0 text-rose-600" : "shrink-0 text-mint-600"} />
+              <span className="min-w-0 flex-1">
+                <span className="tnum block text-[11.5px] font-extrabold text-ink-800 dark:text-ink-100">{t("cpn.row", { code: coupon.code })}</span>
+                {couponIssue ? <span className="block text-[10.5px] font-bold leading-snug text-rose-600">{couponIssue}</span> : null}
+              </span>
+              <span className="tnum shrink-0 font-extrabold text-ink-900 dark:text-white">−{money(totals.couponDiscount)}</span>
+              <button onClick={onRemoveCoupon} aria-label={t("cpn.remove")}
+                className="grid size-7 shrink-0 place-items-center rounded-lg text-ink-400 transition hover:bg-rose-100 hover:text-rose-600 dark:hover:bg-rose-500/20"><Icon name="x" size={13} /></button>
+            </div>
+          ) : canDiscount ? (
             <div className="flex items-center gap-2">
               <span className="flex-1 font-bold text-ink-500 dark:text-ink-300">{t("pos.discount")}</span>
               <div className="flex items-center gap-1">
@@ -672,6 +747,11 @@ function CartPanel({ tab, totals, t, money, num, customers, canDiscount, seeCost
               </div>
             </div>
           ) : <Row label={t("pos.discount")} value={money(totals.discount)} />}
+          {!coupon && couponsOn ? (
+            <button onClick={onCoupon} className="flex items-center gap-1.5 text-[11.5px] font-extrabold text-brand-700 transition hover:text-brand-900 dark:text-brand-300">
+              <Icon name="tag" size={13} /> {t("cpn.open")}
+            </button>
+          ) : null}
           {totals.tax > 0 ? <Row label={t("pos.tax")} value={money(totals.tax)} /> : null}
           {seeCost ? <Row label={t("rep.grossProfit")} value={money(totals.profit)} tone="mint" /> : null}
         </div>
@@ -743,6 +823,55 @@ function CustomerList({ customers, money, t, selected, onPick }: {
         );
       })}
     </div>
+  );
+}
+
+/**
+ * The next-visit coupon window: the code printed on an earlier invoice (typed, or read by the
+ * scanner from its barcode). It shows what the coupon gives and, when it cannot be used, why.
+ */
+function CouponModal({ initial, coupons, shopId, subtotal, issueText, onApply, onClose }: {
+  initial: string; coupons: Coupon[]; shopId: string; subtotal: number;
+  issueText: (p: CouponProblem, c: Coupon | null) => string;
+  onApply: (c: Coupon) => void; onClose: () => void;
+}) {
+  const { t, money, date } = useI18n();
+  const lines = useCouponLines();
+  const [code, setCode] = useState(initial.trim().toUpperCase());
+  const norm = normalizeCouponCode(code);
+  const found = norm ? coupons.find((c) => c.code === norm) ?? null : null;
+  const problem = norm ? couponProblem(found, { shopId, subtotal, today: localDay() }) : null;
+  const off = found && !problem ? couponDiscount(found, subtotal) : 0;
+  const ok = Boolean(found) && !problem;
+  const info = found ? lines(found) : null;
+  return (
+    <Modal open onClose={onClose} size="sm" icon="tag" title={t("cpn.title")} sub={t("cpn.sub")}
+      footer={<Button block size="lg" icon="check" disabled={!ok} onClick={() => found && onApply(found)}>{ok ? t("cpn.apply", { x: money(off) }) : t("cpn.applyBare")}</Button>}>
+      <div className="space-y-3">
+        <Field label={t("cpn.code")} hint={t("cpn.codeHint")}>
+          <Input value={code} dir="ltr" autoFocus placeholder="CP-K7Q39P" autoComplete="off"
+            onChange={(e) => setCode(e.target.value.toUpperCase())}
+            onKeyDown={(e) => { if (e.key === "Enter" && ok && found) { e.preventDefault(); onApply(found); } }}
+            className="tnum h-12 text-center text-lg font-extrabold tracking-widest" />
+        </Field>
+        {found && info ? (
+          <div className={cx("space-y-1 rounded-2xl border p-3", ok ? "border-mint-300 bg-mint-500/10" : "border-ink-200 dark:border-white/10")}>
+            <p className="text-[13px] font-extrabold text-ink-900 dark:text-white">{info.what}</p>
+            {info.terms ? <p className="text-[11.5px] font-bold text-ink-600 dark:text-ink-300">{info.terms}</p> : null}
+            <p className="text-[11.5px] font-bold text-ink-600 dark:text-ink-300">{info.until}</p>
+            <p className="tnum text-[11px] font-bold text-ink-500 dark:text-ink-400">
+              {t("cpn.from", { inv: found.invoiceNo, d: date(found.createdAt, "short") })}{found.customerName ? ` · ${found.customerName}` : ""}
+            </p>
+            {ok ? <p className="tnum pt-1 text-[12.5px] font-extrabold text-mint-700 dark:text-mint-300">{t("cpn.takesOff", { x: money(off) })}</p> : null}
+          </div>
+        ) : null}
+        {norm && problem ? (
+          <p role="alert" className="rounded-xl bg-rose-50 p-2.5 text-[12px] font-extrabold text-rose-700 dark:bg-rose-500/10 dark:text-rose-300">{issueText(problem, found)}</p>
+        ) : !norm && code.replace(/[\s-]/g, "").length >= 6 ? (
+          <p className="rounded-xl bg-amber-50 p-2.5 text-[12px] font-extrabold text-amber-800 dark:bg-amber-500/10 dark:text-amber-200">{t("cpn.err.format")}</p>
+        ) : null}
+      </div>
+    </Modal>
   );
 }
 
@@ -1179,26 +1308,28 @@ function Scanner({ open, onClose, onCode, t }: { open: boolean; onClose: () => v
   );
 }
 
-function ReceiptModal({ done, onClose, width }: { done: { sale: Sale; items: SaleItem[]; change: number; toDebt: number }; onClose: () => void; width: string }) {
+function ReceiptModal({ done, onClose, width }: { done: { sale: Sale; items: SaleItem[]; change: number; toDebt: number; coupon: Coupon | null }; onClose: () => void; width: string }) {
   const { t, money, date, num } = useI18n();
   const { snap } = useStore();
+  const couponLines = useCouponLines();
   const sale = done.sale;
   const shop = snap?.shop;
-  const ref = useRef<HTMLDivElement>(null);
-  /** a unit price below one dirham keeps its decimals (0.045 / g) */
-  const unitPrice = (v: number) => (Math.abs(v * 100 - Math.round(v * 100)) > 1e-9 ? `${num(v, 4)}` : money(v));
+  const cp = done.coupon ? couponLines(done.coupon) : null;
 
   const share = async () => {
     const text = [
       `${shop?.name ?? "Tahiro POS"}`,
+      ...(shop?.receiptTitle?.trim() ? [shop.receiptTitle.trim()] : []),
       `${t("common.ref")}: ${sale.ref} — ${date(sale.createdAt, "datetime")}`,
       ...done.items.map((l) => `${l.name} × ${num(l.displayQty, 3)} ${unitSymbol(l.unit)} = ${money(l.total)}`),
-      ...(sale.discount > 0 ? [`${t("pos.discount")}: −${money(sale.discount)}`] : []),
+      ...(sale.discount > 0 ? [`${sale.couponCode ? t("rcp.usedCoupon", { code: sale.couponCode }) : t("pos.discount")}: −${money(sale.discount)}`] : []),
       `${t("pos.total")}: ${money(sale.total)}`,
       `${t("pos.paid")}: ${money(sale.paidCash + sale.paidCard)} · ${t("pos.due")}: ${money(sale.paidCredit)}`,
       ...(done.change > 0 ? [`${t("pos.change")}: ${money(done.change)}`] : []),
       ...(done.toDebt > 0 ? [`${t("pay.toDebtLine")}: ${money(done.toDebt)}`] : []),
-      shop?.receiptFooter ?? t("pos.thanks"),
+      ...(shop?.receiptOffers?.trim() ? [`${t("rcp.offers")}: ${shop.receiptOffers.trim()}`] : []),
+      ...(cp ? [`★ ${t("rcp.keep")} ★`, cp.what, ...(cp.terms ? [cp.terms] : []), cp.until, `${t("cpn.code")}: ${cp.code}`] : []),
+      shop?.receiptFooter?.trim() || t("pos.thanks"),
     ].join("\n");
     const res = await nativeShare(text, `${sale.ref} · Tahiro POS`);
     if (res === "copied") notifyCopy();
@@ -1213,46 +1344,7 @@ function ReceiptModal({ done, onClose, width }: { done: { sale: Sale; items: Sal
           <Button className="flex-1" icon="printer" onClick={() => nativePrint()}>{t("pos.print")} {width}mm</Button>
         </div>
       }>
-      <div className={cx("mx-auto max-w-full", width === "58" ? "receipt-58" : "receipt-80")}>
-        <div ref={ref} className="print-area mx-auto rounded-xl border border-dashed border-ink-300 bg-white p-3 font-mono text-[11px] leading-relaxed text-ink-900 dark:border-white/20 dark:bg-white dark:text-ink-900" style={{ maxWidth: width === "58" ? "58mm" : "80mm" }}>
-          <p className="text-center text-[13px] font-extrabold">{shop?.name}</p>
-          {shop?.address ? <p className="text-center">{shop.address}</p> : null}
-          {shop?.phone ? <p className="text-center">{shop.phone}</p> : null}
-          <p className="my-1.5 text-center">--------------------------------</p>
-          <p>{t("common.ref")}: {sale.ref}</p>
-          <p>{date(sale.createdAt, "datetime")}</p>
-          <p>{t("pos.customer")}: {sale.customerName ?? t("pos.walkIn")}</p>
-          {sale.staffName ? <p>{t("pos.seller")}: {sale.staffName}</p> : null}
-          <p className="my-1.5">--------------------------------</p>
-          {done.items.map((l) => (
-            <div key={l.id} className="mb-1">
-              <p>{l.name}{l.variant ? ` · ${l.variant}` : ""}</p>
-              <p className="flex justify-between">
-                <span>{num(l.displayQty, 3)} {unitSymbol(l.unit)} × {unitPrice(l.price)}{l.discount > 0 ? ` −${money(l.discount)}` : ""}</span>
-                <span>{money(l.total)}</span>
-              </p>
-            </div>
-          ))}
-          <p className="my-1.5">--------------------------------</p>
-          {sale.discount > 0 ? (
-            <>
-              <p className="flex justify-between"><span>{t("pos.subtotal")}</span><span>{money(sale.subtotal)}</span></p>
-              <p className="flex justify-between"><span>{t("pos.discount")}</span><span>−{money(sale.discount)}</span></p>
-            </>
-          ) : null}
-          <p className="flex justify-between font-extrabold"><span>{t("pos.total")}</span><span>{money(sale.total)}</span></p>
-          {sale.tax > 0 ? <p className="flex justify-between"><span>{t("pos.tax")} ({t("set.taxIncluded")})</span><span>{money(sale.tax)}</span></p> : null}
-          {sale.tendered && sale.tendered > sale.paidCash ? <p className="flex justify-between"><span>{t("pos.received")}</span><span>{money(sale.tendered)}</span></p> : null}
-          <p className="flex justify-between"><span>{t("pos.paid")} ({t("pos.cash")})</span><span>{money(sale.paidCash)}</span></p>
-          {sale.paidCard > 0 ? <p className="flex justify-between"><span>{t("pos.paid")} ({t("pos.card")})</span><span>{money(sale.paidCard)}</span></p> : null}
-          {sale.paidCredit > 0 ? <p className="flex justify-between"><span>{t("pos.due")} ({t("pos.credit")})</span><span>{money(sale.paidCredit)}</span></p> : null}
-          {done.change > 0 ? <p className="flex justify-between font-extrabold"><span>{t("pos.change")}</span><span>{money(done.change)}</span></p> : null}
-          {done.toDebt > 0 ? <p className="flex justify-between"><span>{t("pay.toDebtLine")}</span><span>{money(done.toDebt)}</span></p> : null}
-          <p className="my-1.5 text-center">--------------------------------</p>
-          <p className="text-center">{shop?.receiptFooter ?? t("pos.thanks")}</p>
-          <p className="mt-1 text-center text-[9px]">Tahiro POS · {sale.device ?? ""} · {sale.id.slice(-8)}</p>
-        </div>
-      </div>
+      {shop ? <Receipt shop={shop} sale={sale} items={done.items} change={done.change} toDebt={done.toDebt} coupon={done.coupon} width={width} /> : null}
       <div className="mt-3 flex items-center justify-center gap-2">
         <Button variant="ghost" size="sm" icon="plus" onClick={() => { onClose(); }}>{t("act.newSale")}</Button>
       </div>

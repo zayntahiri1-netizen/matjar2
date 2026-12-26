@@ -17,13 +17,13 @@ import { isOpenCategory } from "@/lib/metrics";
 
 export const LIST_KEYS = [
   "shops", "staff", "categories", "products", "customers", "suppliers", "sales", "saleItems",
-  "purchases", "purchaseItems", "payments", "expenses", "shifts", "audit",
+  "purchases", "purchaseItems", "payments", "expenses", "shifts", "audit", "coupons",
 ] as const satisfies readonly (keyof Lists)[];
 
 export function emptyLists(): Lists {
   return {
     shops: [], staff: [], categories: [], products: [], customers: [], suppliers: [], sales: [], saleItems: [],
-    purchases: [], purchaseItems: [], payments: [], expenses: [], shifts: [], audit: [],
+    purchases: [], purchaseItems: [], payments: [], expenses: [], shifts: [], audit: [], coupons: [],
   };
 }
 
@@ -59,7 +59,7 @@ export function viewOf(L: Lists, shopId: string | null): Snapshot | null {
     categories: mine(L.categories), products: mine(L.products), customers: mine(L.customers),
     suppliers: mine(L.suppliers), sales: mine(L.sales), saleItems: mine(L.saleItems),
     purchases: mine(L.purchases), purchaseItems: mine(L.purchaseItems), payments: mine(L.payments),
-    expenses: mine(L.expenses), shifts: mine(L.shifts), audit: mine(L.audit),
+    expenses: mine(L.expenses), shifts: mine(L.shifts), audit: mine(L.audit), coupons: mine(L.coupons),
   };
 }
 

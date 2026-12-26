@@ -31,7 +31,72 @@ export type Shop = typeof shops.$inferSelect & {
   catalogOf?: string | null;
   active?: boolean;
   createdAt?: string;
+  /** printed under the shop name ("فاتورة بيع"); none when empty */
+  receiptTitle?: string | null;
+  /** offers printed in a box on every invoice (one per line) */
+  receiptOffers?: string | null;
+  /** next-visit discounts printed on invoices (kept invoice = discount next time) */
+  coupons?: CouponRule | null;
 };
+
+/**
+ * One level of the next-visit discount: an invoice that reaches `minSpend` prints a coupon
+ * worth `value` % (at most `maxDiscount`) or `value` dirhams off a later purchase of at least
+ * `minNext`. Several levels give several discounts: the invoice prints the highest one it reached.
+ */
+export type CouponTier = {
+  minSpend: number;
+  kind: "pct" | "amount";
+  value: number;
+  /** a percentage never takes more than this (0 / null: no limit) */
+  maxDiscount?: number | null;
+  /** the later purchase must reach this amount (0: any purchase) */
+  minNext?: number | null;
+};
+export type CouponRule = {
+  enabled: boolean;
+  tiers: CouponTier[];
+  /** valid this many days after the invoice (the last day included) */
+  days: number;
+  /** an invoice that used a coupon earns a new one too */
+  chain?: boolean;
+};
+
+/**
+ * A next-visit discount printed on an invoice. Shown again (its code or barcode), it takes its
+ * discount off ONE later sale of the same shop, before its last day. Every seller of the shop
+ * can see and use it; the invoice that earned it, voided or returned below its level, cancels it.
+ */
+export type Coupon = {
+  id: string;
+  shopId: string;
+  /** printed code: CP-K7Q39P */
+  code: string;
+  /** the invoice that earned it */
+  saleId: string;
+  invoiceNo: string;
+  kind: "pct" | "amount";
+  value: number;
+  maxDiscount: number | null;
+  minNext: number;
+  /** the level reached (the invoice total it needed) */
+  earnedOn: number;
+  /** last valid day, YYYY-MM-DD (local date of the shop) */
+  expiresOn: string;
+  customerId: string | null;
+  customerName: string | null;
+  /** the later sale that used it */
+  usedBy: string | null;
+  usedInvoice: string | null;
+  usedAt: string | null;
+  usedByUid: string | null;
+  /** cancelled: its invoice was voided, or returned below its level */
+  voided: boolean;
+  by?: string | null;
+  createdAt: string;
+  updatedAt: string;
+};
+
 export type Staff = typeof staff.$inferSelect & {
   /** worker sign-in account (Firebase uid) and its user name */
   uid?: string | null;
@@ -52,6 +117,9 @@ export type Sale = typeof sales.$inferSelect & {
   change?: number | null;
   /** a return points at the sale it returns */
   returnOf?: string | null;
+  /** the next-visit coupon this sale used (its discount is `discount`) */
+  couponId?: string | null;
+  couponCode?: string | null;
 };
 export type SaleItem = typeof saleItems.$inferSelect & {
   by?: string | null;
@@ -96,6 +164,7 @@ export type Lists = {
   expenses: Expense[];
   shifts: Shift[];
   audit: AuditLog[];
+  coupons: Coupon[];
 };
 
 /**
@@ -119,6 +188,7 @@ export const ENTITIES = [
   "expenses",
   "shifts",
   "audit",
+  "coupons",
 ] as const;
 
 export type Entity = (typeof ENTITIES)[number];
@@ -196,4 +266,6 @@ export type SaleTab = {
   staffId: string | null;
   openedAt: string;
   hold?: boolean;
+  /** a next-visit coupon applied to this sale (it replaces the manual discount) */
+  couponId?: string | null;
 };

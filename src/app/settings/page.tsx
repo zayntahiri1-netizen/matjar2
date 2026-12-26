@@ -1,6 +1,7 @@
 "use client";
 
 import { decimalInput } from "@/lib/money";
+import Link from "next/link";
 import React, { useRef, useState } from "react";
 import { useI18n } from "@/lib/i18n";
 import { LANGS } from "@/lib/i18n/dict";
@@ -157,13 +158,14 @@ export default function SettingsPage() {
                   </Select>
                 </Field>
               </div>
-              <Field label={t("inv.name")} hint={t("set.receipt")}>
-                <Textarea defaultValue={shop.receiptHeader ?? ""} onBlur={(e) => setShop({ receiptHeader: e.target.value }, "تعديل ترويسة الإيصال")} />
-              </Field>
-              <Field label={t("pos.note")} hint={t("pos.receipt")}>
-                <Textarea defaultValue={shop.receiptFooter ?? ""} onBlur={(e) => setShop({ receiptFooter: e.target.value }, "تعديل تذييل الإيصال")} />
-              </Field>
-              <Field label="address"><Input defaultValue={shop.address ?? ""} onBlur={(e) => setShop({ address: e.target.value }, "تعديل العنوان")} /></Field>
+              <Link href="/invoice" className="flex items-center gap-3 rounded-2xl border border-brand-200 bg-brand-50 p-3 transition hover:border-brand-400 dark:border-brand-500/30 dark:bg-brand-500/10">
+                <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-white text-brand-700 dark:bg-brand-500/20 dark:text-brand-200"><Icon name="receipt" size={18} /></span>
+                <span className="min-w-0 flex-1">
+                  <span className="block text-[13px] font-extrabold text-brand-900 dark:text-brand-100">{t("rcp.settings")}</span>
+                  <span className="block text-[11px] font-bold text-brand-800/80 dark:text-brand-200/80">{t("rcp.settingsLink")}</span>
+                </span>
+                <Icon name="chevronLeft" size={18} className="shrink-0 text-brand-700 ltr:rotate-180 dark:text-brand-200" />
+              </Link>
             </div>
           </SectionCard>
 
@@ -257,48 +259,6 @@ export default function SettingsPage() {
               <p className="rounded-xl bg-brand-50 p-2.5 text-[11px] font-bold leading-relaxed text-brand-900 dark:bg-brand-500/10 dark:text-brand-200">
                 {t("set.offlineInfo")} · service worker: <span className="tnum">{pwa.swReady ? "active" : "registering"}</span> · {t("status.device")}: {DEVICE_ICON[device]} {device}
               </p>
-            </div>
-          </SectionCard>
-
-          {/* live receipt preview */}
-          <SectionCard icon="receipt" title={t("rcp.preview")} sub={t("rcp.live")}
-            action={<Button size="xs" variant="outline" icon="printer" onClick={() => printNow()}>{t("pos.print")}</Button>}>
-            <div className="flex flex-col items-center gap-3">
-              <div className={cx("w-full rounded-2xl bg-ink-100/70 p-3 dark:bg-black/30", shop.printWidth === "58" ? "receipt-58" : "receipt-80")}>
-                <div className="print-area mx-auto rounded-lg border border-dashed border-ink-300 bg-white p-3 font-mono text-[11px] leading-relaxed text-ink-900"
-                  style={{ maxWidth: shop.printWidth === "58" ? "58mm" : shop.printWidth === "80" ? "80mm" : "100%" }}>
-                  <p className="text-center text-[12px] font-extrabold">{shop.name}</p>
-                  {shop.receiptHeader ? <p className="whitespace-pre-wrap text-center">{shop.receiptHeader}</p> : null}
-                  <p className="my-1 text-center">--------------------------------</p>
-                  <p>{t("common.ref")}: INV-00593</p>
-                  <p>{date(new Date().toISOString(), "datetime")}</p>
-                  <p>{t("pos.customer")}: {t("pos.walkIn")}</p>
-                  <p className="my-1">--------------------------------</p>
-                  {snap.products.slice(0, 3).map((p) => (
-                    <div key={p.id} className="mb-0.5">
-                      <p>{p.name}</p>
-                      <p className="flex justify-between">
-                        <span>1 {unitSymbol(p.baseUnit)} × {money(p.sellPrice)}</span>
-                        <span>{money(p.sellPrice)}</span>
-                      </p>
-                    </div>
-                  ))}
-                  <p className="my-1">--------------------------------</p>
-                  <p className="flex justify-between font-extrabold"><span>{t("pos.total")}</span><span>{money(snap.products.slice(0, 3).reduce((a, p) => a + p.sellPrice, 0))}</span></p>
-                  <p className="flex justify-between"><span>{t("pos.paid")}</span><span>{money(snap.products.slice(0, 3).reduce((a, p) => a + p.sellPrice, 0))}</span></p>
-                  <p className="my-1 text-center">--------------------------------</p>
-                  {shop.receiptFooter ? <p className="whitespace-pre-wrap text-center">{shop.receiptFooter}</p> : <p className="text-center">{t("pos.thanks")}</p>}
-                  <p className="mt-1 text-center text-[9px]">Tahiro POS · {shop.printWidth}mm · {t("app.free")}</p>
-                </div>
-              </div>
-              <div className="flex w-full gap-1.5">
-                {(["58", "80", "share"] as const).map((w) => (
-                  <button key={w} onClick={() => setShop({ printWidth: w }, `عرض الطباعة: ${w}`)}
-                    className={cx("flex-1 rounded-xl border py-2 text-[11px] font-extrabold transition", shop.printWidth === w ? "border-brand-500 bg-brand-50 text-brand-800 dark:bg-brand-500/10 dark:text-brand-200" : "border-ink-200 text-ink-500 dark:border-white/10")}>
-                    {w === "share" ? "share / PDF" : `${w} mm`}
-                  </button>
-                ))}
-              </div>
             </div>
           </SectionCard>
 
