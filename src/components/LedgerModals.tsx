@@ -27,7 +27,7 @@ export function PaymentModal({ type, id, name, balance, onClose, onSave }: {
   const after = round2(balance - v);
   return (
     <Modal open onClose={onClose} size="sm" icon={type === "customer" ? "cash" : "wallet"}
-      title={type === "customer" ? t("led.collect") : t("led.pay")} sub={`${name} · ${t("led.balance")} ${money(balance)}`}
+      title={type === "customer" ? t("led.collect") : t("led.pay")} sub={`${name} · ${balance < 0 ? t("led.advance") : t("led.balance")} ${money(Math.abs(balance))}`}
       footer={
         <Button block size="lg" icon="check" disabled={v <= 0} onClick={() => onSave(v, method, note)}>
           {t("common.save")} · {money(v)}
@@ -82,12 +82,15 @@ export function PaymentModal({ type, id, name, balance, onClose, onSave }: {
 /** Full running-balance statement with ageing + share/print/CSV. */
 export function StatementSheet({ type, id, name, onClose }: { type: PartyType; id: string; name: string; onClose: () => void }) {
   const { t, money, date } = useI18n();
-  const { snap, notify } = useStore();
+  const { snap, notify, isOwner } = useStore();
   if (!snap) return null;
-  const rows = statementFor(snap, type, id, t("led.opening"));
+  // a worker only has his own invoices and payments: the first line then also holds everyone else's
+  const rows = statementFor(snap, type, id, t(isOwner ? "led.opening" : "led.openingMine"));
   const totals = partyTotals(snap, type, id);
   const ageing = ageingFor(snap, type, id);
   const party = (type === "customer" ? snap.customers : snap.suppliers).find((r) => r.id === id);
+  const balance = party?.balance ?? 0;
+  const balanceLabel = balance < 0 ? t("led.advance") : isOwner ? t("led.remaining") : t("led.balanceAll");
 
   const send = async () => {
     const text = [
@@ -97,16 +100,16 @@ export function StatementSheet({ type, id, name, onClose }: { type: PartyType; i
       "—".repeat(16),
       ...rows.filter((r) => r.date).map((r) => `${date(r.date)} ${r.ref} ${r.label} | ${r.debit ? "+" + money(r.debit) : ""}${r.credit ? " −" + money(r.credit) : ""} = ${money(r.balance)}`),
       "—".repeat(16),
-      `${t("led.totalBought")}: ${money(totals.total)}`,
-      `${t("led.paidCash")}: ${money(totals.paidCash + totals.collected)}`,
-      `${t("led.remaining")}: ${money(party?.balance ?? 0)}`,
+      `${isOwner ? t("led.totalBought") : t("led.myInvoices")}: ${money(totals.total)}`,
+      `${isOwner ? t("led.paidAll") : t("led.myPaid")}: ${money(totals.paidCash + totals.collected)}`,
+      `${balanceLabel}: ${money(Math.abs(balance))}`,
     ].join("\n");
     const res = await shareText(text);
     notify(res === "failed" ? t("led.send") : res === "copied" ? "✔ copied" : t("led.send"), res === "failed" ? "warn" : "ok");
   };
 
   return (
-    <Sheet open onClose={onClose} wide title={`${t("led.statement")} · ${name}`} sub={`${party?.phone ?? ""} · ${t("led.balance")} ${money(party?.balance ?? 0)}`}
+    <Sheet open onClose={onClose} wide title={`${t("led.statement")} · ${name}`} sub={`${party?.phone ?? ""} · ${balanceLabel} ${money(Math.abs(balance))}`}
       footer={
         <>
           <Button variant="outline" icon="download" onClick={() => {
@@ -119,22 +122,22 @@ export function StatementSheet({ type, id, name, onClose }: { type: PartyType; i
       }>
       <div className="print-area space-y-3">
         <div className="grid grid-cols-3 gap-2">
-          <Box label={t("led.totalBought")} value={money(totals.total)} />
-          <Box label={t("led.paidCash")} value={money(totals.paidCash + totals.collected)} tone="mint" />
-          <Box label={t("led.remaining")} value={money(party?.balance ?? 0)} tone="amber" />
+          <Box label={isOwner ? t("led.totalBought") : t("led.myInvoices")} value={money(totals.total)} />
+          <Box label={isOwner ? t("led.paidAll") : t("led.myPaid")} value={money(totals.paidCash + totals.collected)} tone="mint" />
+          <Box label={balanceLabel} value={money(Math.abs(balance))} tone="amber" />
         </div>
         <div className="grid grid-cols-4 gap-1.5">
           {([["led.current", ageing.current], ["led.days30", ageing.d30], ["led.days60", ageing.d60], ["led.over60", ageing.over60]] as const).map(([l, v]) => (
             <div key={l} className="rounded-xl bg-ink-50 p-2 text-center dark:bg-white/[0.04]">
               <p className="text-[9.5px] font-extrabold text-ink-400">{t(l)}</p>
-              <p className="tnum truncate text-[12px] font-extrabold">{money(v)}</p>
+              <p className="tnum amount text-[12px] font-extrabold leading-tight">{money(v)}</p>
             </div>
           ))}
         </div>
         <div className="overflow-hidden rounded-2xl border border-ink-100 dark:border-white/10">
           <TableWrap className="max-h-[52vh]">
             <thead>
-              <tr><TH>{t("common.date")}</TH><TH>{t("common.ref")}</TH><TH>{t("audit.summary")}</TH><TH align="end">{t("led.debt")}</TH><TH align="end">{t("led.paidCash")}</TH><TH align="end">{t("common.balance")}</TH></tr>
+              <tr><TH>{t("common.date")}</TH><TH>{t("common.ref")}</TH><TH>{t("audit.summary")}</TH><TH align="end">{t("led.debt")}</TH><TH align="end">{t("led.paidAll")}</TH><TH align="end">{t("common.balance")}</TH></tr>
             </thead>
             <tbody>
               {rows.map((r, i) => (
@@ -159,7 +162,7 @@ function Box({ label, value, tone }: { label: string; value: string; tone?: "min
   return (
     <div className="rounded-xl bg-ink-50 p-2 dark:bg-white/[0.04]">
       <p className="truncate text-[9.5px] font-extrabold text-ink-400">{label}</p>
-      <p className={cx("tnum truncate text-[13px] font-extrabold", tone === "mint" ? "text-emerald-600 dark:text-emerald-400" : tone === "amber" ? "text-amber-600 dark:text-amber-400" : "")}>{value}</p>
+      <p className={cx("tnum amount text-[13px] font-extrabold leading-tight", tone === "mint" ? "text-emerald-600 dark:text-emerald-400" : tone === "amber" ? "text-amber-600 dark:text-amber-400" : "")}>{value}</p>
     </div>
   );
 }

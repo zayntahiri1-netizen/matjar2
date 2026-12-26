@@ -477,3 +477,121 @@ test("after a refused change the worker's screen shows what the cloud holds agai
   assert.equal(w.product("p1").stock, 10, "…and so is the refused full-row stock change");
   assert.equal(w.snap!.sales.length, 1, "his sale stays");
 });
+
+/* ── a lost answer must never leave a counter counted twice on the device ──
+   (seen on a phone on a weak 4G connection: a supplier owed 2,810, was paid 1,530, the cloud held
+   1,280 but the phone showed an advance of 250 until its copy was downloaded again) */
+
+/** recordPayment: a payment row and the balance moved by the amount */
+function payRow(d: Device, customerId: string, amount: number) {
+  const s = d.engine.snap!;
+  const at = new Date().toISOString();
+  const c = s.customers.find((x) => x.id === customerId)!;
+  const row = { id: id("pay"), shopId: s.shops[0].id, partyType: "customer", partyId: customerId, partyName: c.name, direction: "in", amount, method: "cash", staffId: null, staffName: null, note: null, createdAt: at, updatedAt: at, by: d.uid };
+  const changed = { ...c, balance: c.balance - amount, updatedAt: at };
+  d.engine.setLocal({ ...s, payments: [row as never, ...s.payments], customers: s.customers.map((x) => (x.id === customerId ? changed : x)) });
+  d.engine.queue({ id: row.id, entity: "payments", action: "upsert", data: row, at, device: d.name });
+  d.engine.queue({ id: customerId, entity: "customers", action: "upsert", merge: true, data: { id: customerId, shopId: c.shopId, balance: changed.balance, updatedAt: at }, at, device: d.name });
+}
+const balanceOf = (d: Device, cid = "k1") => d.snap!.customers.find((c) => c.id === cid)!.balance;
+
+test("a payment the server applied but whose answer was lost is counted once on the device", async () => {
+  const { server, a } = await shopWithTwoDevices();
+  a.sell("p1", 1, { customerId: "k1", amount: 2810 });
+  await settle(10);
+  server.failNextAck = true; // applied, then the connection dropped; the listener hears of it afterwards
+  payRow(a, "k1", 1530);
+  await settle(25);
+  assert.equal(server.row("customers", "k1")!.balance, 1280, "the cloud counted it once");
+  assert.equal(balanceOf(a), 1280, "…and so does the phone (it used to show -250)");
+  assert.equal(a.engine.journal.inflight.length + a.engine.journal.outbox.length, 0);
+});
+
+test("a payment that landed just before a reload is counted once even when the download is slow", async () => {
+  const { server, a } = await shopWithTwoDevices();
+  a.sell("p1", 1, { customerId: "k1", amount: 2810 });
+  await settle(10);
+  server.dropNextAck = true;
+  payRow(a, "k1", 1530);
+  await settle(8);
+  a.kill();
+  server.listenDelay = 12; // the resend is refused (receipt) before the first documents arrive
+  const a2 = new Device("phone", server, a);
+  await a2.boot();
+  await settle(30);
+  assert.equal(balanceOf(a2), 1280);
+});
+
+test("a copy saved by the previous version is downloaded again, putting a double count right", async () => {
+  const { server, a } = await shopWithTwoDevices();
+  a.sell("p1", 1, { customerId: "k1", amount: 2810 });
+  await settle(10);
+  payRow(a, "k1", 1530);
+  await settle(10);
+  a.engine.saveNow();
+  a.kill();
+  // what an affected phone kept: the payment counted twice, saved in the old format
+  const old = JSON.parse(JSON.stringify(a.saved)) as SavedState;
+  old.v = 2;
+  old.snap.customers = old.snap.customers.map((c) => (c.id === "k1" ? { ...c, balance: -250 } : c));
+  a.saved = old;
+  const a2 = new Device("phone", server, a);
+  a2.engine.loadLocal(a2.uid, a2.saved, a2.journal);
+  assert.equal(balanceOf(a2), -250, "the old copy still shows at once (works offline)");
+  await a2.engine.attach(server.remote());
+  await settle(15);
+  assert.equal(balanceOf(a2), 1280, "…and is put right by the download");
+  assert.equal(a2.saved!.v, 3);
+});
+
+test("random weak-connection trouble on two devices never leaves a balance or a stock off", async () => {
+  let seed = 7;
+  const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+  for (let round = 0; round < 6; round++) {
+    const { server, a, b } = await shopWithTwoDevices();
+    let devices = [a, b];
+    for (let step = 0; step < 24; step++) {
+      const i = rnd() < 0.5 ? 0 : 1;
+      const d = devices[i];
+      const r = rnd();
+      // the answer to this device's next write is lost (applied on the server, then a network
+      // error), or the page dies right after the server applied it
+      const lost = r < 0.15, dies = !lost && r < 0.22;
+      if (lost) server.failNextAck = d.name;
+      if (dies) server.dropNextAck = d.name;
+      const op = rnd();
+      if (op < 0.35) d.sell("p1", 1, rnd() < 0.5 ? { customerId: "k1", amount: Math.round(rnd() * 500) } : undefined);
+      else if (op < 0.7) payRow(d, "k1", Math.round(rnd() * 300) + 1);
+      else d.sell("p2", 1);
+      await settle(rnd() < 0.5 ? 2 : 8);
+      if (dies || rnd() < 0.15) {
+        // the page is reloaded (Chrome on Android drops tabs in the background)
+        d.kill();
+        if (server.dropNextAck === d.name) server.dropNextAck = false; // it never got to send
+        if (server.failNextAck === d.name) server.failNextAck = false;
+        server.listenDelay = rnd() < 0.5 ? 10 : 0;
+        const again = new Device(d.name, server, d);
+        devices = devices.map((x, k) => (k === i ? again : x));
+        await again.boot();
+        server.listenDelay = 0;
+      }
+    }
+    server.failNextAck = server.dropNextAck = false;
+    await settle(40);
+    for (const d of devices) d.engine.setOnline(true);
+    await settle(60);
+    // the cloud agrees with its own rows…
+    const rows = [...server.docs.entries()];
+    const credit = rows.filter(([k, v]) => k.startsWith("sales/") && v.row).reduce((x, [, v]) => x + Number(v.row!.paidCredit ?? 0), 0);
+    const paid = rows.filter(([k, v]) => k.startsWith("payments/") && v.row).reduce((x, [, v]) => x + Number(v.row!.amount ?? 0), 0);
+    assert.equal(server.row("customers", "k1")!.balance, Math.round((credit - paid) * 100) / 100, `round ${round}: cloud balance = credit sales − payments`);
+    // …and every device, once its journal is empty, shows exactly what the cloud holds
+    for (const d of devices) {
+      assert.equal(d.engine.journal.outbox.length + d.engine.journal.inflight.length, 0, `round ${round}: ${d.name} sent everything`);
+      assert.equal(balanceOf(d), server.row("customers", "k1")!.balance, `round ${round}: ${d.name} balance`);
+      assert.equal(d.product("p1").stock, server.row("products", "p1")!.stock, `round ${round}: ${d.name} stock p1`);
+      assert.equal(d.product("p2").stock, server.row("products", "p2")!.stock, `round ${round}: ${d.name} stock p2`);
+      assert.equal(d.snap!.payments.length, rows.filter(([k, v]) => k.startsWith("payments/") && v.row).length, `round ${round}: ${d.name} payments`);
+    }
+  }
+});

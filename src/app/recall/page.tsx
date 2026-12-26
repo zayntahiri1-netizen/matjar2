@@ -386,7 +386,7 @@ function CustomerResult({ c, why }: { c: Customer; why: string }) {
         {([["led.current", ageing.current, "bg-emerald-500"], ["led.days30", ageing.d30, "bg-brand-500"], ["led.days60", ageing.d60, "bg-amber-500"], ["led.over60", ageing.over60, "bg-rose-500"]] as const).map(([l, v, color]) => (
           <div key={l} className="rounded-xl bg-ink-50 p-2 text-center dark:bg-white/[0.04]">
             <p className="flex items-center justify-center gap-1 text-[9.5px] font-extrabold text-ink-400"><span className={cx("size-2 rounded-full", color)} />{t(l)}</p>
-            <p className="tnum truncate text-[12px] font-extrabold">{money(v)}</p>
+            <p className="tnum amount text-[12px] font-extrabold leading-tight">{money(v)}</p>
           </div>
         ))}
       </div>
@@ -457,7 +457,7 @@ function SupplierResult({ s, why }: { s: Supplier; why: string }) {
         {([["led.current", ageing.current, "bg-emerald-500"], ["led.days30", ageing.d30, "bg-brand-500"], ["led.days60", ageing.d60, "bg-amber-500"], ["led.over60", ageing.over60, "bg-rose-500"]] as const).map(([l, v, color]) => (
           <div key={l} className="rounded-xl bg-ink-50 p-2 text-center dark:bg-white/[0.04]">
             <p className="flex items-center justify-center gap-1 text-[9.5px] font-extrabold text-ink-400"><span className={cx("size-2 rounded-full", color)} />{t(l)}</p>
-            <p className="tnum truncate text-[12px] font-extrabold">{money(v)}</p>
+            <p className="tnum amount text-[12px] font-extrabold leading-tight">{money(v)}</p>
           </div>
         ))}
       </div>
@@ -535,7 +535,7 @@ function Box({ label, value, tone }: { label: string; value: string; tone?: "min
   return (
     <div className="rounded-xl bg-ink-50 p-2.5 dark:bg-white/[0.04]">
       <p className="truncate text-[10px] font-extrabold text-ink-400">{label}</p>
-      <p className={cx("tnum truncate text-[14px] font-extrabold",
+      <p className={cx("tnum amount text-[14px] font-extrabold leading-tight",
         tone === "mint" ? "text-emerald-600 dark:text-emerald-400" : tone === "amber" ? "text-amber-600 dark:text-amber-400"
           : tone === "rose" ? "text-rose-600 dark:text-rose-400" : tone === "indigo" ? "text-indigo-600 dark:text-indigo-400" : "")}>{value}</p>
     </div>

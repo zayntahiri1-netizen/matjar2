@@ -256,7 +256,7 @@ function MiniCard({ icon, label, value, hint, tone, onClick }: { icon: "box" | "
       <span className={cx("grid size-10 shrink-0 place-items-center rounded-xl", tones[tone])}><Icon name={icon} size={18} /></span>
       <span className="min-w-0">
         <span className="block truncate text-[10.5px] font-extrabold text-ink-500 dark:text-ink-300">{label}</span>
-        <span className="tnum block truncate text-lg font-extrabold">{value}</span>
+        <span className="tnum amount block text-base font-extrabold leading-tight sm:text-lg">{value}</span>
         <span className="block truncate text-[10px] font-bold text-ink-400">{hint}</span>
       </span>
     </button>

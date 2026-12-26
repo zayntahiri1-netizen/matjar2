@@ -432,7 +432,7 @@ function EqTile({ label, value, detail, sign, tone, icon, big }: { label: string
       <Icon name={icon} size={18} className="shrink-0 opacity-80" />
       <div className="min-w-0">
         <p className="truncate text-[10px] font-extrabold tracking-wide uppercase opacity-75">{label}</p>
-        <p className={cx("tnum truncate font-extrabold", big ? "text-base sm:text-lg" : "text-[13px]")}>{value}</p>
+        <p className={cx("tnum amount font-extrabold leading-tight", big ? "text-base sm:text-lg" : "text-[13px]")}>{value}</p>
         <p className="truncate text-[9.5px] font-bold opacity-60">{detail}</p>
       </div>
     </div>
@@ -446,7 +446,7 @@ function MiniStat({ label, value, tone }: { label: string; value: string; tone?:
       tone === "rose" ? "border-rose-200 bg-rose-50/60 dark:border-rose-500/20 dark:bg-rose-500/10" :
       tone === "gold" ? "border-amber-200 bg-amber-50/60 dark:border-amber-500/20 dark:bg-amber-500/10" : "border-ink-100 bg-ink-50/60 dark:border-white/10 dark:bg-white/[0.04]")}>
       <p className="truncate text-[10px] font-extrabold text-ink-500 dark:text-ink-300">{label}</p>
-      <p className="tnum truncate text-[14px] font-extrabold text-ink-900 dark:text-white">{value}</p>
+      <p className="tnum amount text-[14px] font-extrabold leading-tight text-ink-900 dark:text-white">{value}</p>
     </div>
   );
 }

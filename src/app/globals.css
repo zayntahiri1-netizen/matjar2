@@ -63,6 +63,13 @@ html[lang="ar"] body {
   font-feature-settings: "tnum";
 }
 
+/* an amount is never cut short: on a narrow screen its currency moves to the next line, and the
+   number itself only breaks when even it alone is wider than its box (before, "176,525.60" in a
+   phone tile showed as "…76,525.60") */
+.amount {
+  overflow-wrap: anywhere;
+}
+
 @layer utilities {
   .no-scrollbar::-webkit-scrollbar {
     display: none;

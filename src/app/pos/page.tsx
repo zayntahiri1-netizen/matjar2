@@ -407,7 +407,7 @@ export default function POSPage() {
           <span className="tnum grid size-8 shrink-0 place-items-center rounded-xl bg-brand-500 text-[12px] font-extrabold text-white">{tab.lines.length}</span>
           <span className="min-w-0 flex-1">
             <span className="block truncate text-[11px] font-bold opacity-70">{tab.customerName ?? tab.label}</span>
-            <span className="tnum block truncate text-base font-extrabold">{money(totals.total)}</span>
+            <span className="tnum amount block text-base font-extrabold leading-tight">{money(totals.total)}</span>
           </span>
           <Icon name="chevronDown" size={18} className="shrink-0 rotate-180 opacity-60" />
         </button>
@@ -708,7 +708,7 @@ function CustomerList({ customers, money, t, selected, onPick }: {
             <span className="grid size-10 place-items-center rounded-xl bg-brand-50 text-lg dark:bg-brand-500/15">{c.code ? <span className="tnum text-[11px] font-extrabold text-brand-700 dark:text-brand-300">{c.code}</span> : "👤"}</span>
             <span className="min-w-0 flex-1">
               <span className="block truncate text-sm font-extrabold">{c.name}</span>
-              <span className="tnum block text-[11px] font-bold text-ink-400">{c.phone ?? "—"} · {t("led.debt")}: {money(c.balance)}{c.creditLimit ? ` / ${money(c.creditLimit)}` : ""}</span>
+              <span className="tnum block text-[11px] font-bold text-ink-400">{c.phone ?? "—"} · {c.balance < 0 ? `${t("led.advance")}: ${money(-c.balance)}` : `${t("led.debt")}: ${money(c.balance)}`}{c.creditLimit ? ` / ${money(c.creditLimit)}` : ""}</span>
             </span>
             {over ? <Badge tone="rose" icon="alert">{t("pos.overLimit")}</Badge> : null}
           </button>
@@ -861,7 +861,7 @@ function CreditModal({ total, customers, selectedId, money, t, num, canDebt, onS
         {cust ? (
           <div className="space-y-2 rounded-2xl bg-ink-50 p-3 dark:bg-white/5">
             <div className="grid grid-cols-3 gap-2 text-center">
-              <Mini label={t("led.debt")} value={money(cust.balance)} />
+              <Mini label={cust.balance < 0 ? t("led.advance") : t("led.debt")} value={money(Math.abs(cust.balance))} />
               <Mini label={t("led.limit")} value={cust.creditLimit ? money(cust.creditLimit) : "∞"} />
               <Mini label={t("led.available")} value={cust.creditLimit ? money(Math.max(0, cust.creditLimit - cust.balance)) : "∞"} tone="mint" />
             </div>
@@ -893,7 +893,7 @@ function Mini({ label, value, tone }: { label: string; value: string; tone?: "mi
   return (
     <div className="rounded-xl bg-white p-2 dark:bg-ink-900">
       <p className="text-[10px] font-extrabold text-ink-400">{label}</p>
-      <p className={cx("tnum truncate text-[13px] font-extrabold", tone === "mint" ? "text-emerald-600 dark:text-emerald-400" : "text-ink-900 dark:text-white")}>{value}</p>
+      <p className={cx("tnum amount text-[13px] font-extrabold leading-tight", tone === "mint" ? "text-emerald-600 dark:text-emerald-400" : "text-ink-900 dark:text-white")}>{value}</p>
     </div>
   );
 }

@@ -20,14 +20,28 @@ export const storefrontUrl = (shop: { publicId?: string | null }) => {
   return id === "main" ? STOREFRONT_URL : `${STOREFRONT_URL}/?s=${encodeURIComponent(id)}`;
 };
 
-export function ShopsSection() {
+/** "Add a shop": the window, then the new shop opens on this device. */
+export function AddShopFlow({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const { t } = useI18n();
+  const { setShopId, addShop, notify } = useStore();
+  if (!open) return null;
+  return (
+    <AddShop onClose={onClose} onAdd={(input) => {
+      const id = addShop(input);
+      if (id) { setShopId(id); notify(t("shops.added")); }
+      onClose();
+    }} />
+  );
+}
+
+export function ShopsSection({ className }: { className?: string }) {
   const { t, money } = useI18n();
-  const { lists, shops, snap, setShopId, addShop, upsert, notify } = useStore();
+  const { lists, shops, snap, setShopId, upsert, notify } = useStore();
   const [adding, setAdding] = useState(false);
   if (!lists || !snap) return null;
   const today = calendarRange("today");
   return (
-    <SectionCard icon="store" title={t("shops.title")} sub={t("shops.sub")} className="xl:col-span-2"
+    <SectionCard icon="store" title={t("shops.title")} sub={t("shops.sub")} className={className ?? "xl:col-span-2"}
       action={<Button size="xs" icon="plus" onClick={() => setAdding(true)}>{t("shops.add")}</Button>}>
       <div id="shops" className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
         {shops.map((s) => {
@@ -64,15 +78,15 @@ export function ShopsSection() {
             </div>
           );
         })}
+        <button type="button" onClick={() => setAdding(true)}
+          className="flex min-h-28 flex-col items-center justify-center gap-1.5 rounded-2xl border-2 border-dashed border-ink-200 p-3 text-center text-ink-500 transition hover:border-brand-400 hover:text-brand-700 dark:border-white/15 dark:text-ink-300">
+          <Icon name="plus" size={22} />
+          <span className="text-[13px] font-extrabold">{t("shops.add")}</span>
+          <span className="text-[11px] font-bold text-ink-400">{t("shops.addHint")}</span>
+        </button>
       </div>
       <p className="mt-3 text-[11px] leading-relaxed font-bold text-ink-400">{t("shops.note")}</p>
-      {adding ? (
-        <AddShop onClose={() => setAdding(false)} onAdd={(input) => {
-          const id = addShop(input);
-          if (id) { setShopId(id); notify(t("shops.added")); }
-          setAdding(false);
-        }} />
-      ) : null}
+      <AddShopFlow open={adding} onClose={() => setAdding(false)} />
     </SectionCard>
   );
 }

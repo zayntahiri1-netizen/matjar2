@@ -34,7 +34,7 @@ export default function PurchasesPage() {
       <PageHead
         icon="truck"
         title={t("pur.title")}
-        sub={`${t("rep.month")}: ${money(k.purchases)} · ${t("led.paidCash")} ${money(k.purchaseCash + k.purchaseBank)} · ${t("led.remaining")} ${money(supTotal)}`}
+        sub={`${t("rep.month")}: ${money(k.purchases)} · ${t("pur.paidOnInvoices")} ${money(k.purchaseCash + k.purchaseBank)} · ${t("led.totalWeOwe")} ${money(supTotal)}`}
         actions={
           <>
             <Button variant="outline" size="sm" icon="cash" onClick={() => setFreeOpen(true)}>{t("free.purchase")}</Button>
@@ -45,8 +45,8 @@ export default function PurchasesPage() {
       <PageBody>
         <div className="mb-3 grid grid-cols-2 gap-2.5 lg:grid-cols-4">
           <Stat icon="truck" tone="indigo" label={t("rep.monthly")} value={money(k.purchases)} hint={`${purchases.length} ${t("kpi.invoices")}`} />
-          <Stat icon="cash" tone="mint" label={t("led.paidCash")} value={money(k.purchaseCash + k.purchaseBank)} hint={`${num(k.purchaseCashPct, 0)}% ${t("pos.cash")}`} />
-          <Stat icon="book" tone="rose" label={t("led.remaining")} value={money(supTotal)} hint={`${snap.suppliers.filter((s) => s.balance > 0).length} ${t("led.suppliers")}`} />
+          <Stat icon="cash" tone="mint" label={t("pur.paidOnInvoices")} value={money(k.purchaseCash + k.purchaseBank)} hint={`${num(k.purchaseCashPct, 0)}% ${t("pos.cash")}`} />
+          <Stat icon="book" tone="rose" label={t("led.totalWeOwe")} value={money(supTotal)} hint={`${snap.suppliers.filter((s) => s.balance > 0).length} ${t("led.suppliers")}`} />
           <Stat icon="percent" tone="teal" label={t("rep.sellThroughRatio")} value={pct(k.sellThrough)} hint={t("staff.sellThrough")} />
         </div>
 
@@ -125,7 +125,7 @@ export default function PurchasesPage() {
                       </p>
                       <p className="tnum truncate text-[10.5px] font-bold text-ink-400">{s.phone ?? "—"}{s.note ? ` · ${s.note}` : ""}</p>
                     </div>
-                    <Badge tone={s.balance > 0 ? "rose" : "mint"}>{s.balance > 0 ? money(s.balance) : t("led.noDebt")}</Badge>
+                    <Badge tone={s.balance > 0 ? "rose" : s.balance < 0 ? "indigo" : "mint"}>{s.balance > 0 ? money(s.balance) : s.balance < 0 ? `${t("led.advance")} ${money(-s.balance)}` : t("led.noDebt")}</Badge>
                   </div>
                   {s.balance > 0 ? <Progress className="mt-2" value={Math.min(100, (s.balance / Math.max(1, supTotal)) * 100)} tone="rose" height={5} /> : null}
                   <div className="mt-2 flex gap-1.5">
@@ -159,7 +159,9 @@ export default function PurchasesPage() {
           onSave={(d) => {
             upsert("suppliers", {
               id: editSup === "new" ? newPartyId("supplier") : editSup.id,
-              shopId: snap.shop.id, name: d.name, code: d.code || null, phone: d.phone || null, balance: editSup === "new" ? Number(d.opening || 0) : editSup.balance,
+              shopId: snap.shop.id, name: d.name, code: d.code || null, phone: d.phone || null,
+              // an edit keeps the balance as it is now (a payment may have arrived while the window was open)
+              balance: editSup === "new" ? Number(d.opening || 0) : snap.suppliers.find((x) => x.id === editSup.id)?.balance ?? editSup.balance,
               note: d.note || null, createdAt: editSup === "new" ? new Date().toISOString() : editSup.createdAt,
             } as unknown as Record<string, unknown>, `${editSup === "new" ? "إضافة" : "تعديل"} مورد: ${d.name}`);
             notify(t("set.saved"));
@@ -184,7 +186,7 @@ function Stat({ icon, label, value, hint, tone }: { icon: "truck" | "cash" | "bo
       <span className={cx("grid size-10 shrink-0 place-items-center rounded-xl", tones[tone])}><Icon name={icon} size={18} /></span>
       <div className="min-w-0">
         <p className="truncate text-[10.5px] font-extrabold text-ink-500 dark:text-ink-300">{label}</p>
-        <p className="tnum truncate text-lg font-extrabold">{value}</p>
+        <p className="tnum amount text-base font-extrabold leading-tight sm:text-lg">{value}</p>
         <p className="truncate text-[10px] font-bold text-ink-400">{hint}</p>
       </div>
     </Card>
@@ -336,7 +338,7 @@ function PurchaseBuilder({ onClose }: { onClose: () => void }) {
           <Field label={t("pur.supplier")}>
             <Select value={supplierId} onChange={(e) => setSupplierId(e.target.value)}>
               <option value="">{t("common.none")}</option>
-              {snap.suppliers.map((s) => <option key={s.id} value={s.id}>{s.name} — {t("led.debt")} {money(s.balance)}</option>)}
+              {snap.suppliers.map((s) => <option key={s.id} value={s.id}>{s.name} — {s.balance < 0 ? `${t("led.advance")} ${money(-s.balance)}` : `${t("led.debt")} ${money(s.balance)}`}</option>)}
             </Select>
           </Field>
           <div className="grid grid-cols-2 gap-2">
@@ -629,7 +631,7 @@ function FreePurchaseModal({ onClose, onAddLine }: { onClose: () => void; onAddL
             <Field label={`${t("pur.supplier")} (${t("common.optional")})`}>
               <Select value={supplierId} onChange={(e) => setSupplierId(e.target.value)}>
                 <option value="">{t("common.none")}</option>
-                {snap.suppliers.map((sp) => <option key={sp.id} value={sp.id}>{sp.code ?? ""} — {sp.name} · {t("led.debt")} {money(sp.balance)}</option>)}
+                {snap.suppliers.map((sp) => <option key={sp.id} value={sp.id}>{sp.code ?? ""} — {sp.name} · {sp.balance < 0 ? `${t("led.advance")} ${money(-sp.balance)}` : `${t("led.debt")} ${money(sp.balance)}`}</option>)}
               </Select>
             </Field>
             <div className="grid grid-cols-2 gap-2">

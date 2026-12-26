@@ -10,6 +10,7 @@ import { authErrorKey, useAuth } from "@/lib/auth";
 import { useI18n } from "@/lib/i18n";
 import { useStore } from "@/lib/store";
 import { Badge, Button, Field, Icon, Input, Modal, Sheet, cx } from "./ui";
+import { AddShopFlow } from "./SettingsShops";
 
 /** Sign-out button with the "changes not sent yet" question. */
 export function SignOutButton({ block = true, size = "md" }: { block?: boolean; size?: "sm" | "md" | "lg" }) {
@@ -116,7 +117,9 @@ export function AccountSheet({ open, onClose, onPickStaff }: { open: boolean; on
         {isOwner ? (
           <div className="grid gap-2">
             <Button variant="outline" icon="users" onClick={() => { onClose(); onPickStaff(); }}>{t("wk.switchCashier")}</Button>
-            {shops.length > 1 ? <p className="text-[11px] font-bold text-ink-400">{t("shops.count", { n: shops.length })}</p> : null}
+            <Link href="/shops" onClick={onClose} className="flex h-11 items-center justify-center gap-2 rounded-xl border border-ink-200 text-[13px] font-semibold text-ink-800 transition hover:border-brand-400 dark:border-white/15 dark:text-ink-100">
+              <Icon name="store" size={16} /> {t("shops.title")}{shops.length > 1 ? ` · ${t("shops.count", { n: shops.length })}` : ""}
+            </Link>
             <Link href="/staff" onClick={onClose} className="flex h-11 items-center justify-center gap-2 rounded-xl border border-ink-200 text-[13px] font-semibold text-ink-800 transition hover:border-brand-400 dark:border-white/15 dark:text-ink-100">
               <Icon name="key" size={16} /> {t("wk.manage")}
             </Link>
@@ -137,6 +140,7 @@ export function ShopSwitcher({ compact }: { compact?: boolean }) {
   const { t } = useI18n();
   const { shops, snap, setShopId, isOwner, notify } = useStore();
   const [open, setOpen] = useState(false);
+  const [adding, setAdding] = useState(false);
   if (!snap) return null;
   if (!isOwner) {
     return compact ? null : (
@@ -147,11 +151,12 @@ export function ShopSwitcher({ compact }: { compact?: boolean }) {
   }
   return (
     <>
-      <button onClick={() => setOpen(true)} title={t("shops.switch")}
-        className="inline-flex h-9 max-w-44 items-center gap-1.5 rounded-xl border border-ink-200 bg-white px-2.5 text-[11px] font-extrabold text-ink-700 transition hover:border-brand-400 dark:border-white/12 dark:bg-white/5 dark:text-ink-100">
-        <Icon name="store" size={14} />
-        <span className="truncate">{snap.shop.name}</span>
-        {shops.length > 1 ? <Icon name="chevronDown" size={13} className="shrink-0 text-ink-400" /> : null}
+      <button onClick={() => setOpen(true)} title={t("shops.switch")} aria-label={t("shops.switch")}
+        className={cx("inline-flex h-9 items-center gap-1.5 rounded-xl border border-ink-200 bg-white text-[11px] font-extrabold text-ink-700 transition hover:border-brand-400 dark:border-white/12 dark:bg-white/5 dark:text-ink-100",
+          compact ? "max-w-32 px-2" : "max-w-44 px-2.5")}>
+        <Icon name="store" size={15} />
+        <span className={cx("truncate", compact && "hidden sm:inline")}>{snap.shop.name}</span>
+        {shops.length > 1 ? <span className="tnum rounded-md bg-brand-50 px-1 text-[10px] text-brand-700 dark:bg-brand-500/15 dark:text-brand-200">{shops.length}</span> : null}
       </button>
       <Sheet open={open} onClose={() => setOpen(false)} title={t("shops.switch")} sub={t("shops.switchSub")}>
         <div className="space-y-2">
@@ -169,12 +174,14 @@ export function ShopSwitcher({ compact }: { compact?: boolean }) {
               {s.id === snap.shop.id ? <Icon name="check" size={16} className="text-brand-600" /> : null}
             </button>
           ))}
-          <Link href="/settings#shops" onClick={() => setOpen(false)}
-            className="flex h-11 items-center justify-center gap-2 rounded-xl border border-dashed border-ink-300 text-[13px] font-extrabold text-ink-600 transition hover:border-brand-400 dark:border-white/20 dark:text-ink-200">
-            <Icon name="plus" size={16} /> {t("shops.manage")}
+          <Button block icon="plus" onClick={() => { setOpen(false); setAdding(true); }}>{t("shops.add")}</Button>
+          <Link href="/shops" onClick={() => setOpen(false)}
+            className="flex h-11 items-center justify-center gap-2 rounded-xl border border-ink-200 text-[13px] font-extrabold text-ink-600 transition hover:border-brand-400 dark:border-white/15 dark:text-ink-200">
+            <Icon name="store" size={16} /> {t("shops.manage")}
           </Link>
         </div>
       </Sheet>
+      <AddShopFlow open={adding} onClose={() => setAdding(false)} />
     </>
   );
 }

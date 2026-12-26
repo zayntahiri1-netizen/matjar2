@@ -25,6 +25,8 @@ export interface Remote {
   listenStorefront(publicId: string, onData: (sf: Storefront) => void, onError: (code: string) => void): () => void;
   commit(batch: InflightBatch, device: string): Promise<void>;
   batchApplied(batchId: string): Promise<boolean>;
+  /** the server's current copy of some documents (missing or unreadable ones are left out) */
+  fetchDocs(entity: Entity, ids: string[]): Promise<RemoteDoc[]>;
   storeState(): Promise<"exists" | "empty">;
   claimStore(info: Row): Promise<boolean>;
   writeStorefront(publicId: string, patch: StorefrontPatch): Promise<void>;
@@ -127,6 +129,25 @@ export function firestoreRemote(db: Firestore, opts: { scope?: (entity: Entity) 
       // receipt: firestore.rules allow creating it once, so a replay of this batch is rejected as a whole
       wb.set(marker(batch.batchId), { at: serverTimestamp(), n: batch.ops.length, device });
       await wb.commit();
+    },
+
+    async fetchDocs(entity, ids) {
+      const out: RemoteDoc[] = [];
+      await Promise.all(ids.map(async (id) => {
+        try {
+          const d = await getDocFromServer(doc(db, "stores", STORE_ID, entity, id));
+          if (!d.exists()) return;
+          const data = d.data() as Row;
+          const ts = data._ts instanceof Timestamp ? data._ts.toMillis() : 0;
+          if (!ts) return;
+          const row = clean(data);
+          out.push({ entity, id, row: data._deleted === true ? null : { ...row, id: row.id ?? id }, ts });
+        } catch (e) {
+          // a document this account may not read is simply not shown; anything else is retried later
+          if (errorCode(e) !== "permission-denied") throw e;
+        }
+      }));
+      return out;
     },
 
     async batchApplied(batchId) {

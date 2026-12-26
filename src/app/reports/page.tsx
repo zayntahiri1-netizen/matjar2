@@ -448,7 +448,7 @@ function Mini({ label, value }: { label: string; value: string }) {
   return (
     <div className="rounded-xl bg-ink-50 p-2 text-center dark:bg-white/[0.04]">
       <p className="truncate text-[9.5px] font-extrabold text-ink-400">{label}</p>
-      <p className="tnum truncate text-[13px] font-extrabold">{value}</p>
+      <p className="tnum amount text-[13px] font-extrabold leading-tight">{value}</p>
     </div>
   );
 }

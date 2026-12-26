@@ -17,7 +17,12 @@ export type Access = "unknown" | "granted" | "denied";
 export type Setup = "unknown" | "choose" | "ready";
 
 export type SavedState = {
-  v: 2;
+  /**
+   * 3 since a lost answer can no longer leave a counter counted twice on the device. A copy saved
+   * by version 2 is still shown at once, but everything is downloaded again from the server, so
+   * a balance or a stock that was counted twice there is put right.
+   */
+  v: 2 | 3;
   uid: string;
   /** what this copy holds: "owner" (every shop) or the shop of a worker account */
   scope?: string;
@@ -108,9 +113,9 @@ export class SyncEngine {
     this.journal = journal ?? emptyJournal();
     this.index = null;
     // a copy made for another account, or for another shop of this worker, is not used
-    const mine = saved && saved.v === 2 && saved.uid === uid && (saved.scope ?? "") === scope && Array.isArray(saved.snap?.shops) ? saved : null;
+    const mine = saved && (saved.v === 2 || saved.v === 3) && saved.uid === uid && (saved.scope ?? "") === scope && Array.isArray(saved.snap?.shops) ? saved : null;
     let snap = mine?.snap ?? null;
-    this.cursors = mine?.cursors ?? {};
+    this.cursors = mine?.v === 3 ? mine.cursors ?? {} : {};
     if (snap) {
       const missing = pendingOps(this.journal).filter((o) => o.seq > (mine?.appliedSeq ?? 0)).sort((a, b) => a.seq - b.seq);
       for (const op of missing) snap = replayOp(snap, op);
@@ -231,6 +236,8 @@ export class SyncEngine {
     this.loaded.clear();
     this.sent.clear();
     this.cleared.clear();
+    this.unknown.clear();
+    this.resolving = false;
     this.storefronts.clear();
     for (const t of this.timers) clearTimeout(t);
     this.timers.clear();
@@ -307,6 +314,10 @@ export class SyncEngine {
       const next = applyRemote(this.snap, docs, (key) => this.pendingFor(key));
       this.snap = next;
       this.prev = next;
+      if (!fromCache) {
+        if (this.unknown.size) void this.resolveUnknown();
+        if (this.toRefetch.length) void this.refetch([]);
+      }
       let max = this.cursors[entity] ?? 0;
       for (const d of docs) if (d.ts > max) max = d.ts;
       this.cursors[entity] = max;
@@ -352,6 +363,15 @@ export class SyncEngine {
     if (!list) return [];
     return list.filter((e) => !e.batch || !this.cleared.get(e.batch)?.has(key)).map((e) => e.op);
   }
+
+  /**
+   * A batch that may or may not have reached the server (the connection dropped after sending):
+   * until we know, a server copy of one of its rows may already contain its change.
+   */
+  private unknown = new Set<string>();
+  /** rows to read again from the server once it can be reached */
+  private toRefetch: PendingOp[] = [];
+  private resolving = false;
 
   private clearedSet(batchId: string) {
     let s = this.cleared.get(batchId);
@@ -414,7 +434,13 @@ export class SyncEngine {
             // either this exact batch already landed (its receipt exists) or something in it is not allowed
             let applied = false;
             try { applied = await remote.batchApplied(batch.batchId); } catch { /* unknown */ }
-            if (applied) { this.finishBatch(batch.batchId); continue; }
+            if (applied) {
+              // it landed earlier (before a lost answer or a restart): a copy shown with its change
+              // added on top may count it twice, so its rows are read again from the server
+              this.finishBatch(batch.batchId);
+              void this.refetch(batch.ops);
+              continue;
+            }
             if (this.opts.isolate && batch.ops.length > 1) {
               // remembered in the journal first: after a restart the ops go one by one too, never twice
               this.setJournal({ ...this.journal, inflight: this.journal.inflight.map((b) => (b.batchId === batch!.batchId ? { ...b, isolate: true } : b)) });
@@ -430,6 +456,8 @@ export class SyncEngine {
             this.setStatus({ error: code });
             break;
           }
+          // the answer was lost: the server may have applied it or not
+          this.unknown.add(batch.batchId);
           this.setStatus({ error: code, connected: false });
           this.scheduleRetry();
           break;
@@ -448,6 +476,7 @@ export class SyncEngine {
    */
   private async sendOneByOne(remote: Remote, batch: InflightBatch): Promise<"done" | "retry" | "denied"> {
     const refused: PendingOp[] = [];
+    const landedEarlier: PendingOp[] = [];
     let accepted = 0;
     for (let i = 0; i < batch.ops.length; i++) {
       const sub: InflightBatch = { batchId: `${batch.batchId}-${i}`, ops: [batch.ops[i]], at: batch.at };
@@ -456,15 +485,16 @@ export class SyncEngine {
         accepted++;
       } catch (e) {
         const code = errorCode(e);
-        if (code !== "permission-denied") return "retry";
+        if (code !== "permission-denied") { this.unknown.add(batch.batchId); return "retry"; }
         let applied = false;
-        try { applied = await remote.batchApplied(sub.batchId); } catch { return "retry"; }
-        if (applied) accepted++;
+        try { applied = await remote.batchApplied(sub.batchId); } catch { this.unknown.add(batch.batchId); return "retry"; }
+        if (applied) { accepted++; landedEarlier.push(batch.ops[i]); }
         else refused.push(batch.ops[i]);
       }
     }
     if (!accepted) return "denied";
     this.finishBatch(batch.batchId);
+    if (landedEarlier.length) void this.refetch(landedEarlier);
     this.setStatus({ lastSync: now(), error: null, connected: true });
     if (refused.length) {
       this.forgetRefused(refused);
@@ -503,6 +533,64 @@ export class SyncEngine {
     this.setJournal(dropBatch(this.journal, batchId));
     this.cleared.delete(batchId);
     this.sent.delete(batchId);
+    this.unknown.delete(batchId);
+  }
+
+  /**
+   * Batches whose answer was lost: as soon as the server sends something again, ask whether each
+   * one landed. One that did is finished and its rows are read again (they may show its change
+   * twice); one that did not stays in the journal and is sent again.
+   */
+  private async resolveUnknown() {
+    const remote = this.remote;
+    if (!remote || this.resolving || !this.unknown.size) return;
+    this.resolving = true;
+    const gen = this.generation;
+    try {
+      for (const batchId of [...this.unknown]) {
+        const batch = this.journal.inflight.find((b) => b.batchId === batchId);
+        if (!batch) { this.unknown.delete(batchId); continue; }
+        if (this.sent.has(batchId)) continue; // being sent again right now: push() settles it
+        let applied = false;
+        try { applied = await remote.batchApplied(batchId); } catch { return; /* still unreachable */ }
+        if (gen !== this.generation) return;
+        if (applied) {
+          this.finishBatch(batchId);
+          void this.refetch(batch.ops);
+        } else {
+          this.unknown.delete(batchId);
+        }
+      }
+    } finally {
+      this.resolving = false;
+    }
+  }
+
+  /** Reads the counter rows of these ops again from the server and shows server copy + what is still pending. */
+  private async refetch(ops: PendingOp[]) {
+    const remote = this.remote;
+    const wanted = [...this.toRefetch.splice(0), ...ops].filter((o) => o.inc && o.action !== "delete");
+    if (!remote || !wanted.length) return;
+    const byEntity = new Map<Entity, Set<string>>();
+    for (const o of wanted) {
+      const set = byEntity.get(o.entity) ?? new Set<string>();
+      set.add(String(o.data?.id ?? o.id));
+      byEntity.set(o.entity, set);
+    }
+    const gen = this.generation;
+    const docs: RemoteDoc[] = [];
+    try {
+      for (const [entity, ids] of byEntity) docs.push(...(await remote.fetchDocs(entity, [...ids])));
+    } catch {
+      if (gen === this.generation) this.toRefetch.push(...wanted); // offline again: next time the server answers
+      return;
+    }
+    if (gen !== this.generation || !docs.length || !this.snap) return;
+    const next = applyRemote(this.snap, docs, (key) => this.pendingFor(key));
+    this.snap = next;
+    this.prev = next;
+    this.hooks.onSnapshot(next);
+    this.scheduleSave();
   }
 
   private scheduleRetry() {
@@ -559,7 +647,7 @@ export class SyncEngine {
 
   saveNow() {
     if (!this.uid || !this.snap) return;
-    this.hooks.saveState({ v: 2, uid: this.uid, scope: this.scope, snap: this.snap, cursors: { ...this.cursors }, appliedSeq: this.journal.seq, savedAt: now() });
+    this.hooks.saveState({ v: 3, uid: this.uid, scope: this.scope, snap: this.snap, cursors: { ...this.cursors }, appliedSeq: this.journal.seq, savedAt: now() });
   }
 
   private setStatus(patch: Partial<EngineStatus>) {

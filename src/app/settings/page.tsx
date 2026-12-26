@@ -176,7 +176,7 @@ export default function SettingsPage() {
                 ].map(([label, value, tone]) => (
                   <div key={label as string} className="rounded-xl bg-ink-50 p-2.5 dark:bg-white/[0.04]">
                     <p className="truncate text-[10px] font-extrabold text-ink-400">{label as string}</p>
-                    <p className={cx("tnum truncate text-[15px] font-extrabold", tone === "mint" ? "text-emerald-600" : tone === "rose" ? "text-rose-600" : tone === "gold" ? "text-amber-600" : "")}>{money(value as number)}</p>
+                    <p className={cx("tnum amount text-[15px] font-extrabold leading-tight", tone === "mint" ? "text-emerald-600" : tone === "rose" ? "text-rose-600" : tone === "gold" ? "text-amber-600" : "")}>{money(value as number)}</p>
                   </div>
                 ))}
               </div>

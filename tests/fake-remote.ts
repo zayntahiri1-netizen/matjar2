@@ -32,8 +32,19 @@ export class FakeServer {
   private sfListeners = new Set<{ id: string; f: (sf: Storefront) => void }>();
   online = true;
   private waiting: (() => void)[] = [];
-  /** when set, the next commit is applied on the server but its acknowledgement never reaches the device */
-  dropNextAck = false;
+  /**
+   * when set, the next commit (of this device only, when a device name is given) is applied on the
+   * server but its acknowledgement never reaches the device: it "dies" (the page is closed)
+   */
+  dropNextAck: boolean | string = false;
+  /**
+   * when set, the next commit is applied on the server but the device gets a network error instead
+   * of the acknowledgement (a weak mobile connection), and the change reaches its listeners only
+   * afterwards (they were reconnecting)
+   */
+  failNextAck: boolean | string = false;
+  /** listeners get their first documents this many ms late (a slow query on a phone); 0 = at once */
+  listenDelay = 0;
   /** security rules stand-in: true = this op is not allowed for this device */
   refuse: ((op: PendingOp, who: string) => boolean) | null = null;
 
@@ -65,7 +76,7 @@ export class FakeServer {
     return this.docs.get(`${entity}/${id}`)?.row ?? null;
   }
 
-  private visible(l: Pick<Listener, "scope">, k: string): boolean {
+  visible(l: Pick<Listener, "scope">, k: string): boolean {
     if (!l.scope) return true;
     const d = this.docs.get(k);
     const row = d?.row ?? d?.keep ?? null;
@@ -78,7 +89,7 @@ export class FakeServer {
       listen(entity, sinceMs, cb) {
         const l: Listener = { entity, since: Math.max(0, sinceMs - CURSOR_OVERLAP_MS), scope: scope?.(entity) ?? null, cb };
         server.listeners.add(l);
-        void server.whenOnline().then(() => {
+        void server.whenOnline().then(() => new Promise((r) => setTimeout(r, server.listenDelay))).then(() => {
           if (!server.listeners.has(l)) return;
           const docs: RemoteDoc[] = [];
           for (const [k, v] of server.docs) {
@@ -96,7 +107,7 @@ export class FakeServer {
         void server.whenOnline().then(() => entry.f(server.sf(id)));
         return () => server.sfListeners.delete(entry);
       },
-      async commit(batch: InflightBatch) {
+      async commit(batch: InflightBatch, device: string) {
         await server.whenOnline();
         if (server.receipts.has(batch.batchId)) throw Object.assign(new Error("receipt exists"), { code: "permission-denied" });
         if (server.refuse && batch.ops.some((op) => server.refuse!(op, who))) throw Object.assign(new Error("rules"), { code: "permission-denied" });
@@ -131,11 +142,28 @@ export class FakeServer {
         }
         server.receipts.add(batch.batchId);
         server.writes++;
+        if (server.failNextAck === true || server.failNextAck === device) {
+          server.failNextAck = false;
+          setTimeout(() => server.broadcast(changed), 3);
+          throw Object.assign(new Error("connection lost"), { code: "unavailable" });
+        }
         server.broadcast(changed);
-        if (server.dropNextAck) {
+        if (server.dropNextAck === true || server.dropNextAck === device) {
           server.dropNextAck = false;
           await new Promise(() => undefined); // the device "dies" before it hears back
         }
+      },
+      async fetchDocs(entity, ids) {
+        await server.whenOnline();
+        const out: RemoteDoc[] = [];
+        for (const id of ids) {
+          const k = `${entity}/${id}`;
+          const v = server.docs.get(k);
+          if (!v || !server.visible({ scope: scope?.(entity) ?? null }, k)) continue;
+          server.reads++;
+          out.push({ entity, id, row: v.row ? { ...v.row } : null, ts: v.ts });
+        }
+        return out;
       },
       async batchApplied(batchId) {
         await server.whenOnline();

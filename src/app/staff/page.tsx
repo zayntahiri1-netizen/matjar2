@@ -262,7 +262,7 @@ function Kpi({ icon, label, value, hint, tone }: { icon: "cash" | "book" | "rece
       <span className={cx("grid size-10 shrink-0 place-items-center rounded-xl", tones[tone])}><Icon name={icon} size={18} /></span>
       <div className="min-w-0">
         <p className="truncate text-[10.5px] font-extrabold text-ink-500 dark:text-ink-300">{label}</p>
-        <p className="tnum truncate text-lg font-extrabold">{value}</p>
+        <p className="tnum amount text-base font-extrabold leading-tight sm:text-lg">{value}</p>
         <p className="truncate text-[10px] font-bold text-ink-400">{hint}</p>
       </div>
     </Card>
@@ -273,7 +273,7 @@ function Cell({ label, value, tone }: { label: string; value: string; tone?: "mi
   return (
     <div className="rounded-xl bg-ink-50 p-2 dark:bg-white/[0.04]">
       <p className="truncate text-[9.5px] font-extrabold text-ink-400">{label}</p>
-      <p className={cx("tnum truncate text-[13px] font-extrabold", tone === "mint" ? "text-emerald-600 dark:text-emerald-400" : tone === "amber" ? "text-amber-600 dark:text-amber-400" : tone === "indigo" ? "text-indigo-600 dark:text-indigo-400" : "")}>{value}</p>
+      <p className={cx("tnum amount text-[13px] font-extrabold leading-tight", tone === "mint" ? "text-emerald-600 dark:text-emerald-400" : tone === "amber" ? "text-amber-600 dark:text-amber-400" : tone === "indigo" ? "text-indigo-600 dark:text-indigo-400" : "")}>{value}</p>
     </div>
   );
 }

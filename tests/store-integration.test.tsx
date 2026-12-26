@@ -197,6 +197,49 @@ test("money in the app: change, 5 kg box, 10 dirhams of dates, supplier overpaym
   }
 });
 
+test("the owner corrects a balance no invoice or payment explains, as an increment; a worker cannot", async () => {
+  const { server, desk } = await seededServer();
+  const owner = await mount(server, OWNER);
+  const api = owner.api;
+  try {
+    await until(() => api()?.status === "online", "online");
+    // the supplier was added owing 100 (no invoice behind it); 30 is paid on his account
+    await act(async () => { api().recordPayment({ partyType: "supplier", partyId: "f1", amount: 30, method: "cash" }); });
+    await until(() => server.row("suppliers", "f1")!.balance === 70 && api().pending.length === 0, "100 − 30");
+    let res: ReturnType<StoreApi["correctPartyBalance"]> = null;
+    await act(async () => { res = api().correctPartyBalance("supplier", "f1"); });
+    assert.deepEqual(res, { from: 70, to: -30 }, "no invoice and 30 paid: an advance of 30");
+    // the desktop records a credit purchase of 50 on the same supplier at the same moment
+    await act(async () => {
+      const s = desk.snap!;
+      const at = new Date().toISOString();
+      const suppliers = s.suppliers.map((x) => (x.id === "f1" ? { ...x, balance: x.balance + 50, updatedAt: at } : x));
+      desk.setLocal({ ...s, suppliers });
+      desk.queue({ id: "f1", entity: "suppliers", action: "upsert", merge: true, data: { id: "f1", shopId: "shop-main", balance: suppliers.find((x) => x.id === "f1")!.balance, updatedAt: at }, at, device: "desktop" });
+    });
+    await until(() => server.row("suppliers", "f1")!.balance === 20 && api().pending.length === 0, "−30 + 50: neither change is lost");
+    await until(() => api().snap!.suppliers.find((x) => x.id === "f1")!.balance === 20, "the phone sees 20");
+    assert.ok(api().snap!.audit.some((a) => (a.summary ?? "").startsWith("تصحيح رصيد مورد: 70 ← -30")), "written to the activity log");
+  } finally {
+    await act(async () => owner.root.unmount());
+  }
+  const member: Member = {
+    uid: "w1", shopId: "shop-main", staffId: "stf-w1", username: "ali", name: "علي", role: "cashier",
+    perms: { ...CASHIER_PERMS, canManageDebt: true }, active: true, createdAt: "", updatedAt: "",
+  };
+  const w = await mount(server, { uid: "w1", email: "ali.main@staff.x", verified: false, worker: true }, member);
+  try {
+    await until(() => w.api()?.status === "online", "worker online");
+    let res: ReturnType<StoreApi["correctPartyBalance"]> = { from: 0, to: 0 };
+    await act(async () => { res = w.api().correctPartyBalance("supplier", "f1"); });
+    assert.equal(res, null, "a worker only has his own invoices and payments: he cannot correct");
+    assert.equal(server.row("suppliers", "f1")!.balance, 20);
+  } finally {
+    await act(async () => w.root.unmount());
+    desk.detach();
+  }
+});
+
 test("a worker sells in his shop; his rows carry his account and his own invoice numbers", async () => {
   const { server, desk } = await seededServer();
   const owner = await mount(server, OWNER);

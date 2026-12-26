@@ -28,6 +28,7 @@ const NAV: NavItem[] = [
   { href: "/purchases", key: "nav.purchases", icon: "truck", perm: "canPurchase" },
   { href: "/ledger", key: "nav.ledger", icon: "book", perm: "canManageDebt" },
   { href: "/staff", key: "nav.staff", icon: "users", owner: true },
+  { href: "/shops", key: "nav.shops", icon: "store", owner: true },
   { href: "/reports", key: "nav.reports", icon: "chart", owner: true },
   { href: "/expenses", key: "nav.expenses", icon: "wallet", perm: "canExpense" },
   { href: "/settings", key: "nav.settings", icon: "settings", owner: true },
@@ -241,6 +242,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
               <span className="hidden sm:inline">{currency}</span>
             </button>
             <div className="hidden md:block"><ShopSwitcher /></div>
+            <div className="md:hidden"><ShopSwitcher compact /></div>
             <button onClick={() => setAccountOpen(true)} className="flex h-9 items-center gap-2 rounded-xl border border-ink-200 bg-white px-2 dark:border-white/12 dark:bg-white/5" title={t("wk.account")}>
               <span className="grid size-6 place-items-center rounded-md text-sm" style={{ background: `${who?.color ?? "#0ea5a4"}22` }}>{who?.emoji ?? "👤"}</span>
               <span className="hidden max-w-24 truncate text-[11px] font-extrabold text-ink-700 sm:inline dark:text-ink-100">{who?.name.split(" ")[0] ?? "—"}</span>
@@ -290,7 +292,6 @@ export function Shell({ children }: { children: React.ReactNode }) {
             </Link>
           ))}
         </div>
-        <div className="mt-4 flex flex-wrap items-center gap-2 md:hidden"><ShopSwitcher /></div>
         <div className="mt-4 rounded-2xl border border-ink-100 p-3 dark:border-white/10">
           <p className="text-xs font-extrabold text-ink-700 dark:text-ink-100">{t("status.device")}</p>
           <div className="mt-2 flex flex-wrap gap-1.5">
@@ -513,7 +514,7 @@ function Onboarding() {
                 </div>
                 <div className="rounded-xl bg-white/[0.05] p-2">
                   <p className="text-[10px] font-bold text-ink-400">{t("kpi.capital")}</p>
-                  <p className="tnum truncate text-sm font-extrabold text-mint-400">{snap ? money(capital(snap).capital) : "—"}</p>
+                  <p className="tnum amount text-sm font-extrabold leading-tight text-mint-400">{snap ? money(capital(snap).capital) : "—"}</p>
                 </div>
               </div>
             </div>

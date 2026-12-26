@@ -3,7 +3,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import type { CartLine, Entity, Lists, Member, Perms, Product, Sale, SaleItem, SaleTab, Session, Shop, Snapshot, Staff, SyncOp } from "@/lib/types";
 import { ENTITIES } from "@/lib/types";
-import { OPEN_CATEGORY_NAME, isOpenCategory, openCategoryId, shiftExpectation } from "@/lib/metrics";
+import { OPEN_CATEGORY_NAME, isOpenCategory, openCategoryId, partyTotals, shiftExpectation } from "@/lib/metrics";
 import { cartTotals, isAdHoc, lineBaseQty, splitPayment } from "@/lib/cart";
 import { allocate, round2, round3, round6 } from "@/lib/money";
 import { nextCode } from "@/lib/recall";
@@ -243,6 +243,11 @@ export type StoreApi = {
     partyType: "customer" | "supplier"; partyId: string; amount: number;
     method: "cash" | "bank" | "outside"; note?: string;
   }) => void;
+  /**
+   * owner: sets a customer's / supplier's balance to what its invoices and payments add up to
+   * (invoices − everything paid). Returns the balance before and after, or null when refused.
+   */
+  correctPartyBalance: (partyType: "customer" | "supplier", partyId: string) => { from: number; to: number } | null;
   recordExpense: (p: { category: string; amount: number; method: "cash" | "bank"; note?: string }) => void;
   /** Creates (or reuses) a real catalogue product for an open amount, so a free-price
    *  sale/purchase affects inventory, reports, staff stats and ratios exactly like a normal item. */
@@ -859,6 +864,31 @@ export function StoreProvider({ children, remote: remoteFactory, memberSource }:
     [ctx, device, persist, queue, auditRow, counterOp],
   );
 
+  const correctPartyBalance = useCallback<StoreApi["correctPartyBalance"]>(
+    (partyType, partyId) => {
+      const c = ctx();
+      // only the owner's device holds every invoice and payment of the shop (a worker sees his own)
+      if (!c || sessionRef.current?.kind !== "owner") return null;
+      const { L, v, at } = c;
+      const party = partyType === "customer" ? v.customers.find((x) => x.id === partyId) : v.suppliers.find((x) => x.id === partyId);
+      if (!party) return null;
+      const totals = partyTotals(v, partyType, partyId);
+      const to = round2(totals.total - totals.paidCash - totals.collected);
+      const from = round2(party.balance);
+      if (Math.abs(round2(to - from)) < 0.01) return { from, to: from };
+      // sent as an increment (to − from), so a sale or payment another device makes meanwhile is kept
+      const changed = { ...party, balance: to, updatedAt: at };
+      persist(partyType === "customer"
+        ? putRows(L, "customers", [changed as Lists["customers"][number]])
+        : putRows(L, "suppliers", [changed as Lists["suppliers"][number]]));
+      queue(counterOp(partyType === "customer" ? "customers" : "suppliers", changed, ["balance"], at));
+      auditRow("update", partyType === "customer" ? "customers" : "suppliers", partyId,
+        `تصحيح رصيد ${party.name}: ${from} ← ${to} (الفواتير ${totals.total} − المدفوع ${round2(totals.paidCash + totals.collected)})`);
+      return { from, to };
+    },
+    [ctx, persist, queue, auditRow, counterOp],
+  );
+
   const recordExpense = useCallback<StoreApi["recordExpense"]>(
     (p) => {
       const c = ctx();
@@ -1381,13 +1411,13 @@ export function StoreProvider({ children, remote: remoteFactory, memberSource }:
       snap, lists: ownerLists, shops, shopId: shownShopId, setShopId, addShop, session, isOwner, can,
       status, pending, lastSync, device, setDevice, tabs, activeTabId, setActiveTab: setActiveTabId,
       newTab, closeTab, renameTab, updateTab, addLine, updateLine, removeLine, clearTab,
-      currentStaffId, setCurrentStaff, upsert, remove, recordSale, recordPurchase, recordPayment,
+      currentStaffId, setCurrentStaff, upsert, remove, recordSale, recordPurchase, recordPayment, correctPartyBalance,
       recordExpense, openProduct, openShift, closeShift, voidSale, recordReturn, returnable, syncNow, resetDemo, resetEmpty,
       replaceSnapshot, toast, notify, access, setup, startStore, signOut, account, memberState, saveWorker,
     }),
     [snap, ownerLists, shops, shownShopId, setShopId, addShop, session, isOwner, can, status, pending, lastSync, device, setDevice,
       tabs, activeTabId, newTab, closeTab, renameTab, updateTab, addLine, updateLine, removeLine, clearTab, currentStaffId,
-      setCurrentStaff, upsert, remove, recordSale, recordPurchase, recordPayment, recordExpense, openProduct, openShift,
+      setCurrentStaff, upsert, remove, recordSale, recordPurchase, recordPayment, correctPartyBalance, recordExpense, openProduct, openShift,
       closeShift, voidSale, recordReturn, returnable, syncNow, resetDemo, resetEmpty, replaceSnapshot, toast, notify, access,
       setup, startStore, signOut, account, memberState, saveWorker],
   );
