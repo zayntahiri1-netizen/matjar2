@@ -14,7 +14,7 @@ import { AuthContext, type AuthApi, type AuthUser } from "../src/lib/auth";
 import { StoreProvider, useStore, type StoreApi } from "../src/lib/store";
 import { FakeServer } from "./fake-remote";
 import { SyncEngine } from "../src/lib/sync/engine";
-import { buildEmptySnapshot } from "../src/lib/seed";
+import { buildEmptySnapshot, buildSeedSnapshot } from "../src/lib/seed";
 import { CASHIER_PERMS } from "../src/lib/seed-perms";
 import { amountLine, lineFrom } from "../src/lib/cart";
 import type { Entity, Lists, Member } from "../src/lib/types";
@@ -234,6 +234,68 @@ test("the owner corrects a balance no invoice or payment explains, as an increme
     await act(async () => { res = w.api().correctPartyBalance("supplier", "f1"); });
     assert.equal(res, null, "a worker only has his own invoices and payments: he cannot correct");
     assert.equal(server.row("suppliers", "f1")!.balance, 20);
+  } finally {
+    await act(async () => w.root.unmount());
+    desk.detach();
+  }
+});
+
+test("wiping a store that started as the demo keeps its shop, what the owner typed and the worker accounts", async () => {
+  const server = new FakeServer();
+  const desk = new SyncEngine(
+    { onSnapshot: () => undefined, onJournal: () => undefined, onStatus: () => undefined, saveJournal: () => undefined, saveState: () => undefined },
+    { device: () => "desktop", newBatchId: () => `d-${Math.random()}`, saveDelay: 0, reconcileDelay: 0, retryDelay: 5 },
+  );
+  desk.loadLocal("owner", null, null, "owner");
+  await desk.attach(server.remote());
+  await desk.setupStore("demo", buildSeedSnapshot());
+  await wait(80);
+  const owner = await mount(server, OWNER);
+  const api = owner.api;
+  const SHOP = "shop-tahiro-demo";
+  try {
+    await until(() => api()?.status === "online" && api().snap!.products.length > 0, "demo loaded");
+    // the owner typed his phone, made a worker account and a PIN seller, and started a sale
+    await act(async () => {
+      const shop = api().lists!.shops.find((x) => x.id === SHOP)!;
+      api().upsert("shops", { ...shop, phone: "+212 600 000 000" } as unknown as Record<string, unknown>);
+      const at = new Date().toISOString();
+      api().upsert("staff", { id: "stf-ali", shopId: SHOP, name: "علي", pin: "0000", role: "cashier", color: "#000", emoji: null, active: true, commissionPct: 0, perms: CASHIER_PERMS, uid: "w1", username: "ali", updatedAt: at });
+      api().upsert("staff", { id: "stf-pin", shopId: SHOP, name: "كريم", pin: "5555", role: "cashier", color: "#000", emoji: null, active: true, commissionPct: 0, perms: CASHIER_PERMS, updatedAt: at });
+      const p = api().snap!.products[0];
+      api().addLine(api().tabs[0].id, lineFrom(p, { qty: 1 }));
+    });
+    await until(() => api().pending.length === 0 && Boolean(server.row("staff", "stf-pin")), "set-up synced");
+    assert.ok(server.row("products", "prd-001"), "demo products are in the cloud");
+
+    await act(async () => { await api().resetEmpty(); });
+    await until(() => api().pending.length === 0 && !server.row("products", "prd-001"), "wipe reached the cloud");
+    for (const e of ["products", "categories", "customers", "suppliers", "sales", "saleItems", "purchases", "purchaseItems", "payments", "expenses", "shifts"] as const) {
+      assert.equal(api().snap![e].length, 0, `${e} emptied on the phone`);
+    }
+    const shop = server.row("shops", SHOP)!;
+    assert.ok(shop, "the shop keeps its id: worker accounts still point at it");
+    assert.equal(shop.name, "متجري", "the demo's shop name is replaced");
+    assert.equal(shop.phone, "+212 600 000 000", "what the owner typed stays");
+    assert.equal(shop.receiptFooter, null, "the demo's receipt line goes");
+    assert.equal(shop.openingCash, 0);
+    const staff = api().lists!.staff.map((x) => x.id).sort();
+    assert.deepEqual(staff, ["stf-ali", "stf-owner", "stf-pin"], "the demo's cashiers go; the owner, the account and the PIN seller stay");
+    assert.equal(api().lists!.staff.find((x) => x.id === "stf-owner")!.name, "المالك");
+    assert.ok(!server.row("staff", "stf-c1"), "demo cashier removed in the cloud");
+    assert.equal(api().tabs.length, 1);
+    assert.equal(api().tabs[0].lines.length, 0, "the open sale no longer holds a deleted product");
+    assert.equal(api().snap!.audit.length, 1, "one log line says what happened");
+  } finally {
+    await act(async () => owner.root.unmount());
+  }
+  // the worker account made before the wipe still opens its shop
+  const member: Member = { uid: "w1", shopId: SHOP, staffId: "stf-ali", username: "ali", name: "علي", role: "cashier", perms: CASHIER_PERMS, active: true, createdAt: "", updatedAt: "" };
+  const w = await mount(server, { uid: "w1", email: "ali.main@staff.x", verified: false, worker: true }, member);
+  try {
+    await until(() => w.api()?.status === "online", "worker online after the wipe");
+    assert.equal(w.api().snap!.shop.id, SHOP);
+    assert.equal(w.api().snap!.products.length, 0);
   } finally {
     await act(async () => w.root.unmount());
     desk.detach();

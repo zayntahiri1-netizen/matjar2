@@ -372,10 +372,11 @@ export default function SettingsPage() {
                 <Button variant="outline" icon="upload" onClick={() => fileRef.current?.click()}>{t("set.restoreNow")}</Button>
                 <input ref={fileRef} type="file" accept="application/json" className="hidden"
                   onChange={(e) => { const f = e.target.files?.[0]; if (f) void restore(f); e.target.value = ""; }} />
-                <Button variant="danger" icon="refresh" className="sm:col-span-2"
-                  onClick={() => { if (confirm(t("set.resetDemo"))) void resetDemo(); }}>{t("set.resetDemo")}</Button>
-                <Button variant="outline" icon="trash" className="sm:col-span-2 border-rose-300 text-rose-700 hover:border-rose-500 hover:text-rose-700 dark:border-rose-500/40 dark:text-rose-300"
+                {/* emptying the shop is what an owner leaving the demo needs; bringing the demo back is the rare one */}
+                <Button variant="danger" icon="trash" className="sm:col-span-2"
                   onClick={() => { if (confirm(t("set.resetEmptyConfirm"))) void resetEmpty(); }}>{t("set.resetEmpty")}</Button>
+                <Button variant="outline" icon="refresh" className="sm:col-span-2"
+                  onClick={() => { if (confirm(t("set.resetDemoConfirm"))) void resetDemo(); }}>{t("set.resetDemo")}</Button>
               </div>
             </div>
           </SectionCard>

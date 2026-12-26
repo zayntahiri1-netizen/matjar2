@@ -1203,25 +1203,55 @@ export function StoreProvider({ children, remote: remoteFactory, memberSource }:
     notify("تمت إعادة تعيين البيانات التجريبية");
   }, [engine, needOnline, notify]);
 
+  /**
+   * "Wipe all data and start with an empty shop". Every product, category, customer, supplier, sale,
+   * purchase, payment, expense, shift and log line goes, on every device. What stays: the shops
+   * (their id, so worker accounts still open them, and what the owner typed in their settings) and
+   * the staff the owner added himself, with every sign-in account. The demo's own cashiers go, and a
+   * shop field still holding the demo's text (its name, phone, receipt lines…) is emptied. Before,
+   * wiping a store that started as the demo replaced its shop by a new one, which cut off every
+   * worker account created in it.
+   */
   const resetEmpty = useCallback(async () => {
     if (!needOnline() || sessionRef.current?.kind !== "owner") return;
     const L = listsRef.current;
-    const { buildEmptySnapshot } = await import("@/lib/seed");
-    const at = new Date().toISOString();
-    const real = L?.shops.filter((s) => s.id !== "shop-tahiro-demo") ?? [];
-    if (!L || !real.length) {
-      engine.replaceAll(buildEmptySnapshot());
+    const seed = await import("@/lib/seed");
+    if (!L || !L.shops.length) {
+      engine.replaceAll(seed.buildEmptySnapshot());
     } else {
-      // real shops keep their name, phone, receipt texts… and their staff; every sale, product and debt goes
-      const fresh = buildEmptySnapshot({ shopId: real[0].id });
-      fresh.shops = real.map((s) => ({ ...s, openingCash: 0, bankCash: 0, updatedAt: at }));
-      const ids = new Set(real.map((s) => s.id));
-      fresh.staff = L.staff.filter((s) => ids.has(s.shopId) || s.role === "owner");
-      if (!fresh.staff.length) fresh.staff = buildEmptySnapshot({ shopId: real[0].id }).staff;
+      const at = new Date().toISOString();
+      const demo = seed.buildSeedSnapshot();
+      const demoShop = demo.shops[0] as unknown as Row;
+      const blankShop = seed.buildEmptySnapshot().shops[0] as unknown as Row;
+      const DEMO_FIELDS = ["name", "phone", "address", "receiptHeader", "receiptFooter", "secondaryCurrency", "fxRate", "taxRate"];
+      const shops = L.shops.map((sh) => {
+        const out: Row = { ...sh, openingCash: 0, bankCash: 0, updatedAt: at };
+        if (sh.id === demoShop.id) for (const f of DEMO_FIELDS) if (out[f] === demoShop[f]) out[f] = blankShop[f];
+        return out as unknown as Shop;
+      });
+      const ids = new Set(shops.map((sh) => sh.id));
+      const demoStaff = new Map(demo.staff.map((x) => [x.id, x]));
+      const blankOwner = seed.buildEmptySnapshot().staff[0];
+      const staff = L.staff
+        .filter((x) => ids.has(x.shopId) && (Boolean(x.uid) || x.role === "owner" || !demoStaff.has(x.id)))
+        .map((x) => (demoStaff.get(x.id)?.name === x.name && !x.uid ? { ...x, name: blankOwner.name, updatedAt: at } : x));
+      const home = shops.find((sh) => sh.active !== false) ?? shops[0];
+      const fresh = seed.buildEmptySnapshot({ shopId: home.id });
+      fresh.shops = shops;
+      if (staff.length) fresh.staff = staff;
+      const owner = fresh.staff.find((x) => x.role === "owner" && x.shopId === home.id) ?? fresh.staff[0];
+      fresh.audit = [{
+        id: uid("aud"), shopId: home.id, staffId: owner?.id ?? null, staffName: owner?.name ?? "المالك", action: "delete", entity: "shops",
+        entityId: null, summary: "مسح كل البيانات والبدء بمتجر فارغ (بقيت المحلات وحسابات البائعين)", device, at, by: sessionRef.current?.uid ?? null,
+      } as Lists["audit"][number]];
       engine.replaceAll(fresh);
+      // an open sale must not keep lines of products that no longer exist
+      const tab = blankTab("فاتورة 1", uid("tab"), null);
+      persistTabs([tab], tab.id);
+      if (pickedStaffId && !fresh.staff.some((x) => x.id === pickedStaffId)) setCurrentStaff(null);
     }
     notify("تم مسح البيانات · متجر فارغ");
-  }, [engine, needOnline, notify]);
+  }, [engine, needOnline, notify, device, persistTabs, pickedStaffId, setCurrentStaff]);
 
   const replaceSnapshot = useCallback((s: Lists) => {
     if (sessionRef.current?.kind !== "owner") return;
