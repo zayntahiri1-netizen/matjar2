@@ -289,7 +289,8 @@ ADMIN_EMAILS="owner@gmail.com,partner@gmail.com" bash ~/matjar2-release/matjar2/
 | `Supabase refused the payment server's settings` | انتهت مدة رمز Supabase أو حُذف: أنشئ رمزًا جديدًا ثم أعد الأمر مع `PAYPAL_SETUP=1` |
 | `the payment server does not answer yet` | GitHub Actions لم ينشر الخادم بعد أو فشل: افتح github.com/zayntahiri1-netizen/matjar2/actions، وانظر المهمة «Payment server (Supabase)»، ثم أعد الأمر |
 | `the payment server runs but cannot take PayPal payments yet` | مفاتيح PayPal أو حساب الروبوت ناقص: أعد الأمر مع `PAYPAL_SETUP=1` وأدخل مفاتيح PayPal |
-| `PayPal refused these keys` | المفاتيح خطأ، أو اخترت `live` بمفاتيح Sandbox (أو العكس). انسخ Client ID وSecret من جديد (الشاشة 2) |
+| `PayPal refused these keys` | المفاتيح خطأ، أو اخترت `live` بمفاتيح Sandbox (أو العكس)، أو نسخت client-id من كود زر PayPal (يبدأ بـ `BAA`). انسخ Client ID وSecret من صفحة تطبيقك (الفقرة 13، الشاشة 2)، ثم أعد الأمر مع `PAYPAL_SETUP=1` واضغط Enter عند سؤال Supabase |
+| `the saved Supabase access token no longer works` | انتهت مدة رمز Supabase أو حُذف. أنشئ رمزًا جديدًا (الفقرة 13، الشاشة 1)، ثم أعد الأمر مع `PAYPAL_SETUP=1` واكتب Project ID والرمز الجديد |
 | صفحة الاشتراك تقول «الدفع الإلكتروني غير متاح الآن» | خادم الدفع غير منشور أو بلا مفاتيح: الفقرة 13. حتى ذلك الحين يدفع المشترك نقدًا وتسجّل الدفعة من صفحة **المنصة** |
 | دفع المشترك ولم يُفتح متجره | في شاشة التوقف: «دفعت؟ تحقّق الآن». إن بقي مغلقًا فابحث عنه في صفحة **المنصة**: آخر الدفعات تظهر في سجله، ويمكنك أن تسجل له الشهر يدويًا |
 | عامل لا يستطيع الدخول بعد هذا الإصدار | يكتب رمز المحل: `main` لمتجرك، أو الرمز الذي في صفحة العاملون عند صاحب المحل |
@@ -371,6 +372,7 @@ PayPal لا يقبل الدرهم المغربي عملةً للدفع، وحس�
 4. اختر **Live** من المفتاح أعلى اليمين (لا **Sandbox**).
 5. اضغط **Create App**. الاسم: `Tahiro POS`. النوع: **Merchant**. ثم **Create App**.
 6. في صفحة التطبيق: انسخ **Client ID**. ثم تحت **Secret key 1** اضغط **Show** وانسخ السر. لا ترسل السر لأحد، ولا تكتبه في محادثة، ولا في ملف.
+   - خذ Client ID من صفحة التطبيق هذه وحدها. أما client-id الموجود في كود «أزرار وروابط الدفع» من حساب PayPal (يبدأ بـ `BAA`) فلا سرّ له، ولا يعمل مع خادم الدفع.
 
 **الشاشة 3 — Termux**
 الصق أوامر النشر المعتادة، مع `PAYPAL_SETUP=1` في أول السطر الأخير:
@@ -392,7 +394,7 @@ PAYPAL_SETUP=1 FIREBASE_ACCOUNT="owner@gmail.com" ADMIN_EMAILS="owner@gmail.com"
 - يرسل سر PayPal وبقية الإعدادات إلى Supabase مباشرة، فلا يُكتب السر في الهاتف ولا في GitHub.
 - ينشئ إشعارات الدفع (Webhook) عند PayPal، ثم يتأكد أن الخادم جاهز: `payment server ready: PayPal live`.
 
-بعد ذلك لا تحتاج `PAYPAL_SETUP=1` إلا إن غيّرت المفاتيح.
+بعد ذلك لا تحتاج `PAYPAL_SETUP=1` إلا إن غيّرت المفاتيح. ولتغيير مفاتيح PayPal وحدها: أعد الأمر مع `PAYPAL_SETUP=1`، واضغط Enter عند سؤال Supabase فيبقى المشروع ورمزه كما هما، ثم أدخل المفاتيح الجديدة.
 
 **تجربة دون مال حقيقي (اختياري):** في الشاشة 2 اختر **Sandbox** بدل Live، وانسخ مفاتيح **Default Application**، واكتب `sandbox` في السؤال الأخير (`live or sandbox`). ادفع من صفحة الاشتراك بحساب الاختبار الشخصي الذي تجده في **Testing Tools** ← **Sandbox Accounts**. بعد التجربة أعد الأمر بمفاتيح Live.
 

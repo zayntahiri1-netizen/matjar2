@@ -206,8 +206,14 @@ pp_token() {
     | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{process.stdout.write(JSON.parse(s).access_token||"")}catch{}})'
 }
 if [ "${PAYPAL_SETUP:-0}" = 1 ]; then
+  # a token works for the project: it can read it (and later deploy the server and save its settings)
+  sb_ok() { [[ "$(sb_api -o /dev/null -w '%{http_code}' "$@" 2>/dev/null || true)" =~ ^20[0-9]$ ]]; }
   echo "  Payment server (Supabase, free): supabase.com → your project → Project Settings → General → Project ID"
-  echo "  (or paste the project's address, https://….supabase.co). Press Enter without typing to keep payments by hand for now."
+  if [ -n "$SB_REF" ]; then
+    echo "  (or paste the project's address, https://….supabase.co). Press Enter without typing to keep the project $SB_REF."
+  else
+    echo "  (or paste the project's address, https://….supabase.co). Press Enter without typing to keep payments by hand for now."
+  fi
   read -r -p "  Supabase Project ID: " in_ref || in_ref=""
   # the ID alone, or taken out of https://<id>.supabase.co or supabase.com/dashboard/project/<id>
   in_ref="$(printf '%s' "$in_ref" | tr -d ' \r\n' | tr '[:upper:]' '[:lower:]' \
@@ -224,7 +230,6 @@ if [ "${PAYPAL_SETUP:-0}" = 1 ]; then
     grep -q "\"$in_ref\"" <<<"$(sb_api "https://api.supabase.com/v1/projects/$in_ref" 2>/dev/null || true)" \
       || fail "Supabase refused this token for the project $in_ref — check both, then run again."
     # the token must also reach the project's functions and save its settings (this one is saved again later anyway)
-    sb_ok() { [[ "$(sb_api -o /dev/null -w '%{http_code}' "$@" 2>/dev/null || true)" =~ ^20[0-9]$ ]]; }
     { sb_ok "https://api.supabase.com/v1/projects/$in_ref/functions" \
       && printf '[{"name":"FIREBASE_PROJECT_ID","value":"%s"}]' "$PROJECT" \
         | sb_ok -X POST -H 'Content-Type: application/json' --data-binary @- "https://api.supabase.com/v1/projects/$in_ref/secrets"; } \
@@ -233,9 +238,17 @@ if [ "${PAYPAL_SETUP:-0}" = 1 ]; then
     ( umask 077; printf 'SB_REF=%s\nSB_TOKEN=%s\n' "$SB_REF" "$SB_TOKEN" > "$SB_FILE" )
     PAYMENTS_CHANGED=1
     ok "Supabase project $SB_REF"
+  elif [ -n "$SB_REF" ]; then
+    # the saved token must still work: the PayPal secret typed below reaches Supabase only with it
+    sb_ok "https://api.supabase.com/v1/projects/$SB_REF" \
+      || fail "the saved Supabase access token no longer works for $SB_REF — run again, type the Project ID and a new token (docs/DEPLOY.md, section 13, screen 1)."
+    ok "Supabase project unchanged ($SB_REF)"
+  fi
 
-    echo "  PayPal keys: developer.paypal.com → Apps & Credentials → Live → your app (REST API)."
-    read -r -p "  PayPal Client ID (Enter = later): " in_id || in_id=""
+  if [ -n "$SB_REF" ]; then
+    echo "  PayPal keys: developer.paypal.com → Apps & Credentials → Live → your app (REST API) — not the client-id in a PayPal button code."
+    pp_enter="later"; [ -n "$PP_ID" ] && pp_enter="keep the saved keys"
+    read -r -p "  PayPal Client ID (Enter = $pp_enter): " in_id || in_id=""
     in_id="$(printf '%s' "$in_id" | tr -d ' \r\n')"
     if [ -n "$in_id" ]; then
       [[ "$in_id" =~ ^[A-Za-z0-9_-]{20,200}$ ]] || fail "that is not a PayPal Client ID (letters, digits, - and _ only)."
@@ -248,13 +261,17 @@ if [ "${PAYPAL_SETUP:-0}" = 1 ]; then
       [ "$in_env" = sandbox ] && in_env=sandbox || in_env=live
       if [ "$in_id" != "$PP_ID" ] || [ "$in_env" != "$PP_ENV" ]; then PP_WEBHOOK=""; fi   # other keys: other webhook
       PP_ID="$in_id"; PP_SECRET="$in_secret"; PP_ENV="$in_env"
-      [ -n "$(pp_token)" ] || fail "PayPal refused these keys in $PP_ENV mode — check the Client ID, the Secret and live/sandbox, then run again."
+      if [ -z "$(pp_token)" ]; then
+        # the client-id of a "PayPal button" code (BAA…) has no secret and cannot run the payment server
+        [[ "$PP_ID" == BAA* ]] && fail "PayPal refused these keys: this Client ID (BAA…) is the one of a PayPal button code. Use the Client ID and Secret of your app: developer.paypal.com → Apps & Credentials → Live → your app (docs/DEPLOY.md, section 13, screen 2). Run again and press Enter at the Supabase question."
+        fail "PayPal refused these keys in $PP_ENV mode — check the Client ID, the Secret and live/sandbox, then run again (Enter at the Supabase question keeps the project)."
+      fi
       ok "PayPal keys accepted ($PP_ENV)"
     else
       [ -n "$PP_ID" ] && ok "PayPal keys unchanged ($PP_ENV)" || warn "no PayPal keys yet: the payment server waits for them (PAYPAL_SETUP=1 later)"
     fi
   else
-    [ -n "$SB_REF" ] && ok "payment server unchanged (Supabase $SB_REF)" || ok "payments by hand in the platform panel (Supabase and PayPal skipped)"
+    ok "payments by hand in the platform panel (Supabase and PayPal skipped)"
   fi
 elif [ -n "$SB_REF" ]; then
   ok "payment server on Supabase $SB_REF${PP_ID:+, PayPal $PP_ENV} — to change it: PAYPAL_SETUP=1"
