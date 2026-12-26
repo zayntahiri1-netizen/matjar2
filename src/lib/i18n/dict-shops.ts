@@ -179,7 +179,7 @@ const ar: D = {
   "bs.salesIn": "مقبوض المبيعات (نقدًا وبالبطاقة)",
   "bs.purchasesOut": "مدفوع المشتريات (نقدًا وبالبنك)",
   // settings
-  "set.restoreConfirm": "ستحل النسخة الاحتياطية ({n} محل) محل كل البيانات على كل الأجهزة. هل تتابع؟",
+  "set.restoreConfirm": "ستحل النسخة الاحتياطية ({n} محل) محل كل البيانات على كل الأجهزة.",
   "set.taxIncluded": "مشمولة",
   "set.taxIncludedHint": "الأسعار شاملة للضريبة (TTC): تُحسب الضريبة من داخل السعر ولا تُضاف فوقه",
   // invoice reading
@@ -407,7 +407,7 @@ const en: D = {
   "bs.adjustmentsNote": "Difference from stock typed in or corrected by hand",
   "bs.salesIn": "Received from sales (cash + card)",
   "bs.purchasesOut": "Paid for purchases (cash + bank)",
-  "set.restoreConfirm": "The backup ({n} shop(s)) will replace all data on every device. Continue?",
+  "set.restoreConfirm": "The backup ({n} shop(s)) will replace all data on every device.",
   "set.taxIncluded": "included",
   "set.taxIncludedHint": "Prices include VAT (TTC): the tax is taken from inside the price, never added on top",
   "scan.button": "Photograph the supplier's invoice and fill the lines",
@@ -634,7 +634,7 @@ const fr: D = {
   "bs.adjustmentsNote": "Écart dû à du stock saisi ou corrigé à la main",
   "bs.salesIn": "Encaissé des ventes (espèces + carte)",
   "bs.purchasesOut": "Payé pour les achats (espèces + banque)",
-  "set.restoreConfirm": "La sauvegarde ({n} boutique(s)) remplacera toutes les données sur tous les appareils. Continuer ?",
+  "set.restoreConfirm": "La sauvegarde ({n} boutique(s)) remplacera toutes les données sur tous les appareils.",
   "set.taxIncluded": "incluse",
   "set.taxIncludedHint": "Prix TTC : la TVA est comprise dans le prix, jamais ajoutée par-dessus",
   "scan.button": "Photographier la facture du fournisseur et remplir les lignes",

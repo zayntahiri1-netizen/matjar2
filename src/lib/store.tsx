@@ -265,10 +265,15 @@ export type StoreApi = {
   /** quantity of a sold line not yet returned */
   returnable: (itemId: string) => number;
   syncNow: () => Promise<void>;
-  resetDemo: () => Promise<void>;
+  /*
+   * The three actions that replace all data on every device. Only the owner account may do them,
+   * and only after typing its password again (checked by Firebase), so a seller using the owner's
+   * signed-in device cannot. They throw: not-owner, offline, or the sign-in error of a wrong password.
+   */
+  resetDemo: (password: string) => Promise<void>;
   /** wipes every shop's data (every device) and keeps the shops and staff */
-  resetEmpty: () => Promise<void>;
-  replaceSnapshot: (s: Lists) => void;
+  resetEmpty: (password: string) => Promise<void>;
+  replaceSnapshot: (s: Lists, password: string) => Promise<void>;
   toast: { msg: string; tone: "ok" | "warn" | "err" } | null;
   notify: (msg: string, tone?: "ok" | "warn" | "err") => void;
   /* ── cloud account (Firebase) ── */
@@ -1188,20 +1193,23 @@ export function StoreProvider({ children, remote: remoteFactory, memberSource }:
     await engine.push();
   }, [engine]);
 
-  const needOnline = useCallback(() => {
-    if (typeof navigator !== "undefined" && navigator.onLine === false) {
-      notify("هذه العملية تحتاج إلى اتصال بالإنترنت · Internet required", "warn");
-      return false;
-    }
-    return true;
-  }, [notify]);
+  /** Before replacing all data: an owner session, online, and the owner account's password again. */
+  const ownerOnly = useCallback(async (password: string) => {
+    if (sessionRef.current?.kind !== "owner" || auth.user?.worker) throw Object.assign(new Error("not the owner"), { code: "not-owner" });
+    if (typeof navigator !== "undefined" && navigator.onLine === false) throw Object.assign(new Error("offline"), { code: "offline" });
+    await auth.confirmOwnerPassword(password);
+    // the session may have changed while Firebase was answering
+    if (sessionRef.current?.kind !== "owner") throw Object.assign(new Error("not the owner"), { code: "not-owner" });
+  }, [auth]);
 
-  const resetDemo = useCallback(async () => {
-    if (!needOnline() || sessionRef.current?.kind !== "owner") return;
+  const resetDemo = useCallback(async (password: string) => {
+    await ownerOnly(password);
     const { buildSeedSnapshot } = await import("@/lib/seed");
     engine.replaceAll(buildSeedSnapshot());
+    const tab = blankTab("فاتورة 1");
+    persistTabs([tab], tab.id);
     notify("تمت إعادة تعيين البيانات التجريبية");
-  }, [engine, needOnline, notify]);
+  }, [engine, ownerOnly, notify, persistTabs]);
 
   /**
    * "Wipe all data and start with an empty shop". Every product, category, customer, supplier, sale,
@@ -1212,8 +1220,8 @@ export function StoreProvider({ children, remote: remoteFactory, memberSource }:
    * wiping a store that started as the demo replaced its shop by a new one, which cut off every
    * worker account created in it.
    */
-  const resetEmpty = useCallback(async () => {
-    if (!needOnline() || sessionRef.current?.kind !== "owner") return;
+  const resetEmpty = useCallback(async (password: string) => {
+    await ownerOnly(password);
     const L = listsRef.current;
     const seed = await import("@/lib/seed");
     if (!L || !L.shops.length) {
@@ -1251,12 +1259,12 @@ export function StoreProvider({ children, remote: remoteFactory, memberSource }:
       if (pickedStaffId && !fresh.staff.some((x) => x.id === pickedStaffId)) setCurrentStaff(null);
     }
     notify("تم مسح البيانات · متجر فارغ");
-  }, [engine, needOnline, notify, device, persistTabs, pickedStaffId, setCurrentStaff]);
+  }, [engine, ownerOnly, notify, device, persistTabs, pickedStaffId, setCurrentStaff]);
 
-  const replaceSnapshot = useCallback((s: Lists) => {
-    if (sessionRef.current?.kind !== "owner") return;
+  const replaceSnapshot = useCallback(async (s: Lists, password: string) => {
+    await ownerOnly(password);
     engine.replaceAll(toLists(s));
-  }, [engine]);
+  }, [engine, ownerOnly]);
 
   const startStore = useCallback<StoreApi["startStore"]>(
     async (mode, opts) => {

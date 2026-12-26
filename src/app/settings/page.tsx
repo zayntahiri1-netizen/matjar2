@@ -19,6 +19,8 @@ import { listsFromBackup } from "@/lib/shops";
 import { SignOutButton } from "@/components/AccountMenu";
 import { AiSection, ShopsSection, storefrontUrl } from "@/components/SettingsShops";
 import { printNow } from "@/lib/print";
+import { OwnerConfirm } from "@/components/OwnerConfirm";
+import type { Lists } from "@/lib/types";
 
 export default function SettingsPage() {
   const {
@@ -27,6 +29,8 @@ export default function SettingsPage() {
   } = useI18n();
   const { snap, lists, upsert, status, pending, lastSync, syncNow, resetDemo, resetEmpty, replaceSnapshot, device, setDevice, notify, account } = useStore();
   const fileRef = useRef<HTMLInputElement>(null);
+  // wipe, demo data and restore replace everything on every device: the owner's password first
+  const [ask, setAsk] = useState<{ kind: "wipe" | "demo" | "restore"; next?: Lists } | null>(null);
   const pwa = usePWA();
   const [theme, setThemeState] = useState(() => (typeof document !== "undefined" && document.documentElement.classList.contains("dark") ? "dark" : "light"));
 
@@ -57,9 +61,7 @@ export default function SettingsPage() {
       const parsed = JSON.parse(text) as { snapshot?: unknown };
       const next = listsFromBackup(parsed?.snapshot ?? parsed);
       if (!next || !Array.isArray(next.products)) throw new Error("bad file");
-      if (!confirm(t("set.restoreConfirm", { n: next.shops.length }))) return;
-      replaceSnapshot(next);
-      notify(t("set.restoreNow"));
+      setAsk({ kind: "restore", next });
     } catch {
       notify("restore failed", "err");
     }
@@ -373,11 +375,23 @@ export default function SettingsPage() {
                 <input ref={fileRef} type="file" accept="application/json" className="hidden"
                   onChange={(e) => { const f = e.target.files?.[0]; if (f) void restore(f); e.target.value = ""; }} />
                 {/* emptying the shop is what an owner leaving the demo needs; bringing the demo back is the rare one */}
-                <Button variant="danger" icon="trash" className="sm:col-span-2"
-                  onClick={() => { if (confirm(t("set.resetEmptyConfirm"))) void resetEmpty(); }}>{t("set.resetEmpty")}</Button>
-                <Button variant="outline" icon="refresh" className="sm:col-span-2"
-                  onClick={() => { if (confirm(t("set.resetDemoConfirm"))) void resetDemo(); }}>{t("set.resetDemo")}</Button>
+                <Button variant="danger" icon="trash" className="sm:col-span-2" onClick={() => setAsk({ kind: "wipe" })}>{t("set.resetEmpty")}</Button>
+                <Button variant="outline" icon="refresh" className="sm:col-span-2" onClick={() => setAsk({ kind: "demo" })}>{t("set.resetDemo")}</Button>
+                <p className="flex items-start gap-1.5 text-[11px] font-bold text-ink-500 sm:col-span-2 dark:text-ink-300">
+                  <Icon name="lock" size={13} className="mt-0.5 shrink-0" /> {t("own.hint")}
+                </p>
               </div>
+              <OwnerConfirm open={Boolean(ask)} email={account?.email ?? null}
+                title={ask?.kind === "wipe" ? t("set.resetEmpty") : ask?.kind === "demo" ? t("set.resetDemo") : t("set.restoreNow")}
+                body={ask?.kind === "wipe" ? t("set.resetEmptyConfirm") : ask?.kind === "demo" ? t("set.resetDemoConfirm") : t("set.restoreConfirm", { n: ask?.next?.shops.length ?? 0 })}
+                action={ask?.kind === "wipe" ? t("own.wipe") : ask?.kind === "demo" ? t("own.demo") : t("own.restore")}
+                onClose={() => setAsk(null)}
+                onConfirm={async (password) => {
+                  if (!ask) return;
+                  if (ask.kind === "wipe") await resetEmpty(password);
+                  else if (ask.kind === "demo") await resetDemo(password);
+                  else if (ask.next) { await replaceSnapshot(ask.next, password); notify(t("set.restoreNow")); }
+                }} />
             </div>
           </SectionCard>
         </div>

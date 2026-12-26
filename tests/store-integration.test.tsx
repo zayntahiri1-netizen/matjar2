@@ -51,6 +51,11 @@ function shop(): Lists {
 const authFor = (user: AuthUser | null): AuthApi => ({
   ready: true, user,
   signIn: async () => undefined, signInWorker: async () => undefined, changePassword: async () => undefined,
+  // the owner's password is "owner-pass"; a worker account has none that opens owner actions
+  confirmOwnerPassword: async (password: string) => {
+    if (!user || user.worker) throw Object.assign(new Error("not the owner"), { code: "not-owner" });
+    if (password !== "owner-pass") throw Object.assign(new Error("wrong"), { code: "auth/wrong-password" });
+  },
   signUp: async () => undefined, resetPassword: async () => undefined, signOut: async () => undefined,
   resendConfirmation: async () => undefined, refresh: async () => Boolean(user?.verified),
   inspectEmailCode: async () => ({ operation: "VERIFY_EMAIL", email: null }), applyEmailCode: async () => undefined, setNewPassword: async () => undefined,
@@ -268,7 +273,14 @@ test("wiping a store that started as the demo keeps its shop, what the owner typ
     await until(() => api().pending.length === 0 && Boolean(server.row("staff", "stf-pin")), "set-up synced");
     assert.ok(server.row("products", "prd-001"), "demo products are in the cloud");
 
-    await act(async () => { await api().resetEmpty(); });
+    // only the account owner: a wrong password erases nothing
+    let refused = "";
+    await act(async () => { await api().resetEmpty("1111").catch((e: { code?: string }) => { refused = e.code ?? "?"; }); });
+    assert.equal(refused, "auth/wrong-password");
+    await wait(60);
+    assert.ok(server.row("products", "prd-001") && api().snap!.products.length > 0, "nothing erased after a wrong password");
+
+    await act(async () => { await api().resetEmpty("owner-pass"); });
     await until(() => api().pending.length === 0 && !server.row("products", "prd-001"), "wipe reached the cloud");
     for (const e of ["products", "categories", "customers", "suppliers", "sales", "saleItems", "purchases", "purchaseItems", "payments", "expenses", "shifts"] as const) {
       assert.equal(api().snap![e].length, 0, `${e} emptied on the phone`);
@@ -296,6 +308,17 @@ test("wiping a store that started as the demo keeps its shop, what the owner typ
     await until(() => w.api()?.status === "online", "worker online after the wipe");
     assert.equal(w.api().snap!.shop.id, SHOP);
     assert.equal(w.api().snap!.products.length, 0);
+    // a worker cannot wipe, put the demo back or restore, even with the owner's password
+    const codes: string[] = [];
+    await act(async () => {
+      for (const run of [() => w.api().resetEmpty("owner-pass"), () => w.api().resetDemo("owner-pass"), () => w.api().replaceSnapshot(buildSeedSnapshot(), "owner-pass")]) {
+        await run().catch((e: { code?: string }) => { codes.push(e.code ?? "?"); });
+      }
+    });
+    assert.deepEqual(codes, ["not-owner", "not-owner", "not-owner"]);
+    await wait(60);
+    assert.ok(!server.row("products", "prd-001"), "the demo did not come back");
+    assert.equal(server.row("staff", "stf-ali")!.uid, "w1");
   } finally {
     await act(async () => w.root.unmount());
     desk.detach();
