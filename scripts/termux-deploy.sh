@@ -27,6 +27,11 @@
 #  Messages are in English because Termux does not draw Arabic text correctly.
 # ──────────────────────────────────────────────────────────────────────────────
 set -euo pipefail
+# Android stops Termux in the background during long runs (it ends with "signal 9"): hold a wake lock
+if command -v termux-wake-lock >/dev/null 2>&1; then
+  termux-wake-lock || true
+  trap 'termux-wake-unlock >/dev/null 2>&1 || true' EXIT
+fi
 
 REPO="${GH_REPO:-zayntahiri1-netizen/matjar2}"
 PROJECT="matjar1-a6721"
@@ -191,7 +196,21 @@ ok "github.com/$REPO @ ${SHA:0:7}"
 step 4/6 "GitHub Actions build (about 10 minutes)"
 run_for_commit() { gh run list -R "$REPO" --workflow build.yml --commit "$SHA" --limit 1 --json databaseId -q '.[0].databaseId' 2>/dev/null || true; }
 RUN_ID=""
-for _ in $(seq 1 36); do
+# the last successful build still fits when only this script or the guide changed since it: no new wait
+LAST="$(gh run list -R "$REPO" --workflow build.yml --branch main --status success --limit 1 --json databaseId,headSha -q '.[0] | "\(.databaseId) \(.headSha)"' 2>/dev/null || true)"
+if [ -n "$LAST" ] && [ "$LAST" != "null null" ]; then
+  LAST_ID="${LAST%% *}"
+  LAST_SHA="${LAST##* }"
+  if git -C "$WORK" cat-file -e "${LAST_SHA}^{commit}" 2>/dev/null; then
+    changed="$(git -C "$WORK" diff --name-only "$LAST_SHA" "$SHA" 2>/dev/null || echo "?")"
+    fresh="$(gh api "repos/$REPO/actions/runs/$LAST_ID/artifacts" -q '[.artifacts[] | select(.name == "web-admin" and .expired == false)] | length' 2>/dev/null || echo 0)"
+    if [ "$fresh" = "1" ] && ! grep -qvE '^(scripts|docs)/|^$' <<<"$changed"; then
+      RUN_ID="$LAST_ID"
+      ok "only the deploy script or the guide changed: using the finished build $RUN_ID"
+    fi
+  fi
+fi
+[ -n "$RUN_ID" ] || for _ in $(seq 1 36); do
   RUN_ID="$(run_for_commit)"
   [ -n "$RUN_ID" ] && break
   sleep 5
@@ -205,13 +224,14 @@ if [ -z "$RUN_ID" ]; then   # nothing new was pushed: build this commit again
   done
 fi
 [ -n "$RUN_ID" ] || fail "no build started — open github.com/$REPO/actions; if GitHub asks, enable the workflows, then run this again."
+echo "  Keep Termux open until \"Done.\" — if Android stops it, run the same command again: it continues from here."
 gh run watch "$RUN_ID" -R "$REPO" --interval 20 || true
 gh run view "$RUN_ID" -R "$REPO" --json jobs -q '.jobs[] | "  • \(.name): \(.conclusion)"' || true
 
 REL="$WORK/.release"
 rm -rf "$REL"
 mkdir -p "$REL"
-for a in web-admin web-store android windows; do
+for a in web-admin web-store android; do
   if gh run download "$RUN_ID" -R "$REPO" -n "$a" -D "$REL/$a" >/dev/null 2>&1; then ok "downloaded $a"
   else warn "$a is missing — that part of the build failed; details: gh run view $RUN_ID -R $REPO --log-failed"; fi
 done
@@ -265,6 +285,9 @@ git -C "$WORK" checkout -q -- firebase/firestore.rules   # keep the owners out o
 
 # ── 6. apps to install ────────────────────────────────────────────────────────
 step 6/6 "Apps"
+# the Windows program is the largest download: fetched only now, when everything else is published
+if gh run download "$RUN_ID" -R "$REPO" -n windows -D "$REL/windows" >/dev/null 2>&1; then ok "downloaded windows"
+else warn "the Windows program was not downloaded — on a computer: github.com/$REPO/actions/runs/$RUN_ID → Artifacts → windows"; fi
 if [ -d "$DOWNLOAD" ]; then
   mkdir -p "$OUT"
   ver="$(date '+%Y%m%d-%H%M')"

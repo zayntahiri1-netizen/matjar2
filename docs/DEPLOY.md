@@ -108,6 +108,7 @@ ADMIN_EMAILS="owner@gmail.com,staff@gmail.com" bash ~/matjar2-release/matjar2/sc
 
 | الرسالة | الحل |
 |---|---|
+| `[Process completed (signal 9)]` | أوقف Android تطبيق Termux أثناء العمل. أعد الأمر نفسه: يكمل من حيث توقف ولا يعيد البناء. ابقَ في Termux حتى تظهر `Done.` |
 | `no build started` | افتح github.com/zayntahiri1-netizen/matjar2/actions، وإن طلب GitHub تفعيل الـ workflows فوافق، ثم أعد الأمر |
 | `android is missing` أو `windows is missing` | نُشر الموقعان، وفشل بناء التطبيق فقط. يطبع السكربت سبب فشل أندرويد تحت `why the Android build failed` |
 | `Unable to check whether firebasehosting.googleapis.com is enabled` أو `permission denied` | Firebase CLI يعمل بحساب لا يملك المشروع: أعد الأمر مع `FIREBASE_ACCOUNT` ببريد مالك المشروع |
