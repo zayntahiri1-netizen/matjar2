@@ -1,0 +1,44 @@
+# dependencies
+node_modules/
+
+# builds (made by GitHub Actions)
+.next/
+out/
+*.tsbuildinfo
+next-env.d.ts
+storefront/public/assets/
+storefront/public/fonts/
+storefront/public/fonts.css
+storefront/public/icons/
+wrappers/desktop/dist/
+wrappers/android-huawei/.gradle/
+wrappers/android-huawei/build/
+wrappers/android-huawei/app/build/
+wrappers/android-huawei/local.properties
+wrappers/android-twa/.gradle/
+wrappers/android-twa/build/
+wrappers/android-twa/app/build/
+wrappers/android-twa/local.properties
+
+# deploy script working files
+.release/
+.firebase/
+firebase-debug.log*
+firestore-debug.log*
+ui-debug.log*
+
+# secrets — never in a public repository
+*.jks
+*.keystore
+*.p12
+*.pem
+*.key
+.env
+.env.*
+
+# editors and systems
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.log

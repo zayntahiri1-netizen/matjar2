@@ -1,0 +1,585 @@
+"use client";
+
+import React, { useCallback, useMemo, useRef, useState } from "react";
+import { useI18n } from "@/lib/i18n";
+import { useStore } from "@/lib/store";
+import { PageBody, PageHead, SectionCard } from "@/components/Page";
+import { Badge, Button, Card, EmptyState, Field, Icon, IconButton, Input, Keypad, Modal, Progress, SearchInput, Select, TD, TH, TableWrap, cx } from "@/components/ui";
+import { PartyEditor, PaymentModal, StatementSheet, newPartyId } from "@/components/LedgerModals";
+import { MARGIN_PRESETS, cartTotals, factorFor, isAdHoc, lineFrom, sellFromMargin, unitOptions } from "@/lib/cart";
+import { rangeFor, kpis, ratios } from "@/lib/metrics";
+import { FAMILIES, UNITS, unitSymbol } from "@/lib/units";
+import type { CartLine, Product, Supplier } from "@/lib/types";
+
+export default function PurchasesPage() {
+  const { t, money, num, pct, date } = useI18n();
+  const { snap, upsert, remove, recordPurchase, recordPayment, notify } = useStore();
+  const [open, setOpen] = useState(false);
+  const [payFor, setPayFor] = useState<Supplier | null>(null);
+  const [stmtFor, setStmtFor] = useState<Supplier | null>(null);
+  const [editSup, setEditSup] = useState<Supplier | "new" | null>(null);
+  const [detail, setDetail] = useState<string | null>(null);
+  const [freeOpen, setFreeOpen] = useState(false);
+
+  const k = useMemo(() => (snap ? { ...kpis(snap, rangeFor("month")), ...ratios(snap, rangeFor("month")) } : null), [snap]);
+  if (!snap || !k) return <div className="grid h-full place-items-center text-sm font-bold text-ink-400">{t("common.loading")}</div>;
+
+  const purchases = [...snap.purchases].sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
+  const supTotal = snap.suppliers.reduce((a, s) => a + Math.max(0, s.balance), 0);
+
+  return (
+    <div className="flex h-full flex-col">
+      <PageHead
+        icon="truck"
+        title={t("pur.title")}
+        sub={`${t("rep.month")}: ${money(k.purchases)} · ${t("led.paidCash")} ${money(k.purchaseCash + k.purchaseBank)} · ${t("led.remaining")} ${money(supTotal)}`}
+        actions={
+          <>
+            <Button variant="outline" size="sm" icon="cash" onClick={() => setFreeOpen(true)}>{t("free.purchase")}</Button>
+            <Button size="sm" icon="plus" onClick={() => (snap.suppliers.length ? setOpen(true) : setEditSup("new"))}>{t("pur.new")}</Button>
+          </>
+        }
+      />
+      <PageBody>
+        <div className="mb-3 grid grid-cols-2 gap-2.5 lg:grid-cols-4">
+          <Stat icon="truck" tone="indigo" label={t("rep.monthly")} value={money(k.purchases)} hint={`${purchases.length} ${t("kpi.invoices")}`} />
+          <Stat icon="cash" tone="mint" label={t("led.paidCash")} value={money(k.purchaseCash + k.purchaseBank)} hint={`${num(k.purchaseCashPct, 0)}% ${t("pos.cash")}`} />
+          <Stat icon="book" tone="rose" label={t("led.remaining")} value={money(supTotal)} hint={`${snap.suppliers.filter((s) => s.balance > 0).length} ${t("led.suppliers")}`} />
+          <Stat icon="percent" tone="teal" label={t("rep.sellThroughRatio")} value={pct(k.sellThrough)} hint={t("staff.sellThrough")} />
+        </div>
+
+        <div className="grid gap-3 lg:grid-cols-3">
+          <SectionCard className="lg:col-span-2" icon="receipt" title={t("pur.history")} sub={`${purchases.length} · ${t("rep.range")} ${t("rep.month")}`}>
+            {purchases.length === 0 ? <EmptyState icon="truck" title={t("common.noResults")} hint={t("pur.new")} /> : (
+              <div className="space-y-2">
+                {purchases.slice(0, 40).map((p) => {
+                  const items = snap.purchaseItems.filter((i) => i.purchaseId === p.id);
+                  const expanded = detail === p.id;
+                  return (
+                    <div key={p.id} className="overflow-hidden rounded-2xl border border-ink-100 dark:border-white/[0.07]">
+                      <button onClick={() => setDetail(expanded ? null : p.id)} className="flex w-full items-center gap-2.5 p-2.5 text-start transition hover:bg-brand-50/50 dark:hover:bg-white/[0.03]">
+                        <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-indigo-50 text-indigo-600 dark:bg-indigo-500/15 dark:text-indigo-300"><Icon name="truck" size={16} /></span>
+                        <span className="min-w-0 flex-1">
+                          <span className="flex items-center gap-1.5">
+                            <span className="tnum text-[12px] font-extrabold text-ink-900 dark:text-white">{p.ref}</span>
+                            <span className="truncate text-[12px] font-bold text-ink-500 dark:text-ink-300">{p.supplierName ?? "—"}</span>
+                            <Badge tone={p.status === "paid" ? "mint" : p.status === "partial" ? "amber" : "rose"}>{p.status === "paid" ? t("pos.payCash") : p.status === "partial" ? t("pos.paySplit") : t("pos.credit")}</Badge>
+                          </span>
+                          <span className="tnum block text-[10.5px] font-bold text-ink-400">
+                            {date(p.createdAt, "datetime")} · {items.length} {t("pur.items")} · {p.staffName ?? ""} · {p.device ?? ""}
+                          </span>
+                        </span>
+                        <span className="shrink-0 text-end">
+                          <span className="tnum block text-[13px] font-extrabold">{money(p.total)}</span>
+                          {p.paidCredit > 0 ? <span className="tnum block text-[10px] font-extrabold text-rose-600">{t("led.remaining")} {money(p.paidCredit)}</span> : null}
+                        </span>
+                        <Icon name={expanded ? "chevronDown" : "chevronLeft"} size={15} className={cx("shrink-0 text-ink-300", !expanded && "rtl:rotate-0 ltr:-rotate-90")} />
+                      </button>
+                      {expanded ? (
+                        <div className="border-t border-ink-100 bg-ink-50/60 p-2.5 dark:border-white/[0.07] dark:bg-white/[0.02]">
+                          <div className="space-y-1">
+                            {items.map((i) => (
+                              <div key={i.id} className="flex items-center gap-2 rounded-lg bg-white px-2 py-1.5 dark:bg-ink-900">
+                                <span className="min-w-0 flex-1 truncate text-[11.5px] font-extrabold">
+                                  {i.name}
+                                  {isAdHoc(i.productId) ? <span className="ms-1 rounded-md bg-amber-100 px-1.5 py-0.5 text-[9px] font-extrabold text-amber-700 dark:bg-amber-500/20 dark:text-amber-300">{t("free.badge")}</span> : null}
+                                </span>
+                                <span className="tnum text-[11px] font-bold text-ink-500">{num(i.displayQty, 2)} {unitSymbol(i.unit)} × {money(i.price)}</span>
+                                <span className="tnum w-20 text-end text-[11.5px] font-extrabold">{money(i.total)}</span>
+                              </div>
+                            ))}
+                          </div>
+                          <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px] font-bold">
+                            <span className="text-ink-500">{t("pos.cash")}: <span className="tnum text-ink-900 dark:text-white">{money(p.paidCash)}</span></span>
+                            <span className="text-ink-500">{t("led.bank")}: <span className="tnum text-ink-900 dark:text-white">{money(p.paidBank)}</span></span>
+                            <span className="text-ink-500">{t("pos.credit")}: <span className="tnum text-rose-600">{money(p.paidCredit)}</span></span>
+                            {p.paidCredit > 0 ? (
+                              <Button size="xs" variant="mint" icon="wallet" className="ms-auto"
+                                onClick={() => setPayFor(snap.suppliers.find((s) => s.id === p.supplierId) ?? null)}>
+                                {t("led.pay")}
+                              </Button>
+                            ) : null}
+                          </div>
+                        </div>
+                      ) : null}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </SectionCard>
+
+          <SectionCard icon="users" title={t("led.suppliers")} sub={`${snap.suppliers.length} · ${money(supTotal)}`}
+            action={<Button size="xs" variant="outline" icon="plus" onClick={() => setEditSup("new")}>{t("common.add")}</Button>}>
+            <div className="space-y-2">
+              {snap.suppliers.map((s) => (
+                <div key={s.id} className="rounded-2xl border border-ink-100 p-2.5 dark:border-white/[0.07]">
+                  <div className="flex items-center gap-2">
+                    <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-indigo-50 text-lg dark:bg-indigo-500/15">🚚</span>
+                    <div className="min-w-0 flex-1">
+                      <p className="flex items-center gap-1.5">
+                        <span className="tnum shrink-0 rounded-md bg-ink-950 px-1.5 py-0.5 text-[10px] font-extrabold text-white dark:bg-white dark:text-ink-950">{s.code ?? "—"}</span>
+                        <span className="truncate text-[12.5px] font-extrabold">{s.name}</span>
+                      </p>
+                      <p className="tnum truncate text-[10.5px] font-bold text-ink-400">{s.phone ?? "—"}{s.note ? ` · ${s.note}` : ""}</p>
+                    </div>
+                    <Badge tone={s.balance > 0 ? "rose" : "mint"}>{s.balance > 0 ? money(s.balance) : t("led.noDebt")}</Badge>
+                  </div>
+                  {s.balance > 0 ? <Progress className="mt-2" value={Math.min(100, (s.balance / Math.max(1, supTotal)) * 100)} tone="rose" height={5} /> : null}
+                  <div className="mt-2 flex gap-1.5">
+                    <Button size="xs" variant="outline" icon="wallet" className="flex-1" onClick={() => setPayFor(s)}>{t("led.pay")}</Button>
+                    <Button size="xs" variant="outline" icon="receipt" onClick={() => setStmtFor(s)}>{t("led.statement")}</Button>
+                    <IconButton icon="edit" label={t("common.edit")} variant="outline" size={28} onClick={() => setEditSup(s)} />
+                    <IconButton icon="trash" label={t("common.delete")} variant="outline" size={28} className="hover:border-rose-400 hover:text-rose-600"
+                      onClick={() => { if (confirm(`${t("common.confirmDelete")}\n${s.name}`)) { remove("suppliers", s.id, `حذف مورد: ${s.name}`); notify(t("common.delete"), "warn"); } }} />
+                  </div>
+                </div>
+              ))}
+            </div>
+          </SectionCard>
+        </div>
+      </PageBody>
+
+      {open ? <PurchaseBuilder onClose={() => setOpen(false)} /> : null}
+      {freeOpen ? <FreePurchaseModal onClose={() => setFreeOpen(false)} /> : null}
+
+      {payFor ? (
+        <PaymentModal type="supplier" id={payFor.id} name={payFor.name} balance={payFor.balance} onClose={() => setPayFor(null)}
+          onSave={(amount, method, note) => { recordPayment({ partyType: "supplier", partyId: payFor.id, amount, method, note }); notify(t("led.recorded")); setPayFor(null); }} />
+      ) : null}
+
+      {stmtFor ? <StatementSheet type="supplier" id={stmtFor.id} name={stmtFor.name} onClose={() => setStmtFor(null)} /> : null}
+
+      {editSup ? (
+        <PartyEditor type="supplier" row={editSup === "new" ? undefined : editSup} onClose={() => setEditSup(null)}
+          onSave={(d) => {
+            upsert("suppliers", {
+              id: editSup === "new" ? newPartyId("supplier") : editSup.id,
+              shopId: snap.shop.id, name: d.name, code: d.code || null, phone: d.phone || null, balance: editSup === "new" ? Number(d.opening || 0) : editSup.balance,
+              note: d.note || null, createdAt: editSup === "new" ? new Date().toISOString() : editSup.createdAt,
+            } as unknown as Record<string, unknown>, `${editSup === "new" ? "إضافة" : "تعديل"} مورد: ${d.name}`);
+            notify(t("set.saved"));
+            const wasNew = editSup === "new";
+            setEditSup(null);
+            if (wasNew) setOpen(true);
+          }} />
+      ) : null}
+    </div>
+  );
+}
+
+function Stat({ icon, label, value, hint, tone }: { icon: "truck" | "cash" | "book" | "percent"; label: string; value: string; hint: string; tone: "indigo" | "mint" | "rose" | "teal" }) {
+  const tones: Record<string, string> = {
+    indigo: "bg-indigo-50 text-indigo-700 dark:bg-indigo-500/10 dark:text-indigo-300",
+    mint: "bg-emerald-50 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-300",
+    rose: "bg-rose-50 text-rose-700 dark:bg-rose-500/10 dark:text-rose-300",
+    teal: "bg-brand-50 text-brand-700 dark:bg-brand-500/10 dark:text-brand-300",
+  };
+  return (
+    <Card className="flex items-center gap-2.5 p-3">
+      <span className={cx("grid size-10 shrink-0 place-items-center rounded-xl", tones[tone])}><Icon name={icon} size={18} /></span>
+      <div className="min-w-0">
+        <p className="truncate text-[10.5px] font-extrabold text-ink-500 dark:text-ink-300">{label}</p>
+        <p className="tnum truncate text-lg font-extrabold">{value}</p>
+        <p className="truncate text-[10px] font-bold text-ink-400">{hint}</p>
+      </div>
+    </Card>
+  );
+}
+
+function PurchaseBuilder({ onClose }: { onClose: () => void }) {
+  const { t, money, num, lang } = useI18n();
+  const { snap, recordPurchase, openProduct, notify } = useStore();
+  const [freeLineOpen, setFreeLineOpen] = useState(false);
+  const [supplierId, setSupplierId] = useState(snap?.suppliers[0]?.id ?? "");
+  const [lines, setLines] = useState<CartLine[]>([]);
+  const [q, setQ] = useState("");
+  const [discount, setDiscount] = useState("0");
+  const [paidCash, setPaidCash] = useState("");
+  const [paidBank, setPaidBank] = useState("");
+  const [note, setNote] = useState("");
+
+  if (!snap) return null;
+  const supplier = snap.suppliers.find((s) => s.id === supplierId) ?? null;
+  const totals = cartTotals(lines, Number(discount || 0), false, false, 0);
+  const paid = Number(paidCash || 0) + Number(paidBank || 0);
+  const credit = Math.max(0, totals.total - paid);
+
+  const results = snap.products.filter((p) => {
+    const qq = q.trim().toLowerCase();
+    return !qq || p.name.toLowerCase().includes(qq) || (p.barcode ?? "").includes(qq);
+  }).slice(0, 8);
+
+  const freeRef = useRef<HTMLInputElement>(null);
+  const [freeAmount, setFreeAmount] = useState("");
+  const [freeMargin, setFreeMargin] = useState<number>(snap?.shop.defaultMargin ?? 15);
+
+  /** Open amount inside a draft purchase — creates/reuses a REAL item, own line each time. */
+  const addFreeLine = useCallback((amount: number, unit = "piece", qty = 1, name?: string, marginPct?: number) => {
+    const m = marginPct ?? freeMargin;
+    const p = openProduct({
+      name: name?.trim() || t("free.purchaseDefault"), unit,
+      costPrice: amount, sellPrice: sellFromMargin(amount, m), kind: "purchase",
+    });
+    if (!p) return;
+    setLines((ls) => [...ls, { ...lineFrom(p, { unit, qty, price: amount }), noMerge: true, free: true }]);
+    notify(`${money(amount * qty)} · ${t("free.sellComputed")} ${money(sellFromMargin(amount, m))}`);
+  }, [openProduct, t, money, notify, freeMargin]);
+
+  /** Enter = add the amount as a new purchase line, clear, stay on the next line. */
+  const submitFreeLine = useCallback(() => {
+    const raw = freeAmount.trim();
+    if (!raw) return;
+    const m = raw.match(/^(\d+(?:[.,]\d+)?)\s*[*xX×]\s*(\d+(?:[.,]\d+)?)$/);
+    const qty = m ? Number(m[1].replace(",", ".")) : 1;
+    const price = Number((m ? m[2] : raw).replace(",", "."));
+    if (!(price > 0) || !(qty > 0)) { notify(t("free.price"), "warn"); return; }
+    addFreeLine(price, "piece", qty);
+    setFreeAmount("");
+    requestAnimationFrame(() => freeRef.current?.focus());
+  }, [freeAmount, addFreeLine, notify, t]);
+
+  const freeLines = lines.filter((l) => l.free);
+
+  const addProduct = (p: Product) => {
+    const unit = p.conversions[0]?.unit ?? p.baseUnit;
+    const line = lineFrom(p, { unit, qty: 1, price: Math.round(p.costPrice * factorFor(p, unit) * 100) / 100 });
+    setLines((l) => [...l, line]);
+    setQ("");
+  };
+
+  const save = () => {
+    if (!lines.length) { notify(t("pur.items"), "warn"); return; }
+    const res = recordPurchase({
+      lines, discount: Number(discount || 0), supplierId: supplier?.id ?? null, supplierName: supplier?.name ?? null,
+      note, paidCash: Number(paidCash || 0), paidBank: Number(paidBank || 0), paidCredit: credit,
+    });
+    if (res) { notify(`${t("pur.stockUpdated")} · ${res.ref}`); onClose(); }
+  };
+
+  return (
+    <Modal open onClose={onClose} size="xl" icon="truck" title={t("pur.new")} sub={`${t("pur.supplier")}: ${supplier?.name ?? "—"} · ${t("pur.stockUpdated")}`}
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose}>{t("common.cancel")}</Button>
+          <Button icon="check" size="lg" onClick={save} disabled={!lines.length}>
+            {t("pur.receive")} · {money(totals.total)} {credit > 0 ? `(${t("led.remaining")} ${money(credit)})` : ""}
+          </Button>
+        </>
+      }>
+      <div className="grid gap-4 lg:grid-cols-2">
+        <div className="space-y-3">
+          <Field label={t("pur.supplier")}>
+            <Select value={supplierId} onChange={(e) => setSupplierId(e.target.value)}>
+              {snap.suppliers.map((s) => <option key={s.id} value={s.id}>{s.name} — {t("led.debt")} {money(s.balance)}</option>)}
+            </Select>
+          </Field>
+          <Field label={t("common.product")}>
+            <SearchInput value={q} onChange={setQ} placeholder={t("pos.search")} onEnter={() => results[0] && addProduct(results[0])} />
+          </Field>
+
+          {/* ── open amount: price only · Enter = next line ── */}
+          <div className="rounded-2xl border border-dashed border-gold-500/70 bg-gold-400/[0.09] px-2 py-2">
+            <div className="flex items-center gap-1.5">
+              <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-gradient-to-br from-gold-500 to-amber-300 text-ink-900 shadow-sm">
+                <Icon name="cash" size={18} />
+              </span>
+              <input
+                ref={freeRef}
+                value={freeAmount}
+                onChange={(e) => setFreeAmount(e.target.value.replace(/[^\d.,*xX× ]/g, ""))}
+                onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); submitFreeLine(); } }}
+                inputMode="decimal"
+                placeholder={t("free.quickHint")}
+                className="tnum h-11 min-w-0 flex-1 rounded-xl border border-gold-500/50 bg-white px-3 text-lg font-extrabold outline-none transition focus:border-gold-500 focus:ring-4 focus:ring-gold-500/15 dark:bg-ink-900 dark:text-white"
+              />
+              <Button size="md" variant="gold" icon="plus" onClick={submitFreeLine}>{t("common.add")}</Button>
+              <IconButton icon="more" label={t("free.details")} variant="outline" size={40} onClick={() => setFreeLineOpen(true)} />
+            </div>
+            <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+              <span className="flex items-center gap-1 text-[10px] font-extrabold text-ink-500 dark:text-ink-300">
+                <Icon name="percent" size={11} /> {t("free.margin")}:
+              </span>
+              {MARGIN_PRESETS.map((m) => (
+                <button key={m} onClick={() => setFreeMargin(m)}
+                  className={cx("tnum rounded-lg border px-2 py-1 text-[10.5px] font-extrabold transition",
+                    freeMargin === m ? "border-mint-500 bg-mint-500 text-white shadow-sm" : "border-ink-200 bg-white text-ink-600 hover:border-mint-400 dark:border-white/10 dark:bg-ink-900 dark:text-ink-200")}>
+                  {num(m, 1)}%
+                </button>
+              ))}
+              {Number(freeAmount.replace(/[^\d.]/g, "")) > 0 ? (() => {
+                const c = Number(freeAmount.replace(/[^\d.]/g, "")) || 0;
+                return (
+                  <span className="tnum ms-auto text-[10.5px] font-extrabold text-brand-700 dark:text-brand-300">
+                    {t("free.sellComputed")}: {money(sellFromMargin(c, freeMargin))}
+                  </span>
+                );
+              })() : null}
+            </div>
+
+            {freeLines.length ? (
+              <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                <span className="text-[10px] font-extrabold text-ink-400">{t("free.lines")}:</span>
+                {freeLines.map((l) => (
+                  <span key={l.id} className="tnum inline-flex items-center gap-1 rounded-lg bg-white px-2 py-1 text-[11px] font-extrabold shadow-sm dark:bg-ink-900">
+                    {num(l.displayQty, 2)} × {money(l.price)} = {money(l.displayQty * l.price)}
+                    <button onClick={() => setLines((ls) => ls.filter((x) => x.id !== l.id))} className="text-ink-300 transition hover:text-rose-600"><Icon name="x" size={11} /></button>
+                  </span>
+                ))}
+                <span className="tnum ms-auto text-[11.5px] font-extrabold text-gold-500">
+                  {money(freeLines.reduce((a, l) => a + l.displayQty * l.price, 0))}
+                </span>
+              </div>
+            ) : (
+              <p className="mt-1 px-1 text-[10px] font-bold text-ink-400">{t("free.enterNext")} · {t("free.qtyTimes")}</p>
+            )}
+          </div>
+          {freeLineOpen ? (
+            <FreePurchaseModal onClose={() => setFreeLineOpen(false)} onAddLine={(l) => { setLines((ls) => [...ls, { ...l, noMerge: true, free: true }]); setFreeLineOpen(false); }} />
+          ) : null}
+
+          {q ? (
+            <Card className="divide-y divide-ink-100 dark:divide-white/[0.06]">
+              {results.length === 0 ? <EmptyState icon="search" title={t("pos.noResults")} /> : null}
+              {results.map((p) => (
+                <button key={p.id} onClick={() => addProduct(p)} className="flex w-full items-center gap-2 px-3 py-2 text-start transition hover:bg-brand-50/60 dark:hover:bg-white/[0.04]">
+                  <span className="text-lg">{p.emoji}</span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-[12.5px] font-extrabold">{p.name}</span>
+                    <span className="tnum block text-[10.5px] font-bold text-ink-400">{t("inv.stock")} {num(p.stock, 2)} {unitSymbol(p.baseUnit)} · {t("inv.cost")} {money(p.costPrice)}</span>
+                  </span>
+                  <Icon name="plus" size={15} className="text-brand-600" />
+                </button>
+              ))}
+            </Card>
+          ) : (
+            <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3">
+              {snap.products.slice(0, 12).map((p) => (
+                <button key={p.id} onClick={() => addProduct(p)} className="flex items-center gap-1.5 rounded-xl border border-ink-200 p-2 text-start transition hover:border-brand-400 dark:border-white/10">
+                  <span className="text-base">{p.emoji}</span>
+                  <span className="min-w-0 truncate text-[11px] font-extrabold">{p.name}</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className="space-y-3">
+          <Card className="max-h-64 overflow-y-auto">
+            {lines.length === 0 ? <EmptyState icon="truck" title={t("pos.empty")} hint={t("pur.items")} /> : (
+              <ul className="divide-y divide-ink-100 dark:divide-white/[0.06]">
+                {lines.map((l) => {
+                  const p = snap.products.find((x) => x.id === l.productId)!;
+                  return (
+                    <li key={l.id} className="p-2">
+                      <div className="flex items-center gap-2">
+                        <span className="text-lg">{l.emoji}</span>
+                        <span className="min-w-0 flex-1 truncate text-[12px] font-extrabold">{l.name}</span>
+                        <span className="tnum text-[12px] font-extrabold">{money(l.displayQty * l.price)}</span>
+                        <IconButton icon="x" label={t("common.delete")} variant="ghost" size={26} onClick={() => setLines((ls) => ls.filter((x) => x.id !== l.id))} />
+                      </div>
+                      <div className="mt-1.5 grid grid-cols-3 gap-1.5">
+                        <Select className="h-8 text-[11px]" value={l.unit}
+                          onChange={(e) => {
+                            const u = e.target.value;
+                            setLines((ls) => ls.map((x) => (x.id === l.id ? { ...x, unit: u, factor: factorFor(p, u), price: Math.round(p.costPrice * factorFor(p, u) * 100) / 100 } : x)));
+                          }}>
+                          {unitOptions(p).map((u) => <option key={u} value={u}>{unitSymbol(u)}</option>)}
+                        </Select>
+                        <Input className="tnum h-8 text-[11px] font-extrabold" value={String(l.displayQty)} inputMode="decimal"
+                          onChange={(e) => setLines((ls) => ls.map((x) => (x.id === l.id ? { ...x, displayQty: Number(e.target.value.replace(/[^\d.]/g, "") || 0) } : x)))} />
+                        <Input className="tnum h-8 text-[11px] font-extrabold" value={String(l.price)} inputMode="decimal"
+                          onChange={(e) => setLines((ls) => ls.map((x) => (x.id === l.id ? { ...x, price: Number(e.target.value.replace(/[^\d.]/g, "") || 0) } : x)))} />
+                      </div>
+                      <p className="tnum mt-1 text-[10px] font-bold text-ink-400">
+                        = {num(l.displayQty * l.factor, 3)} {unitSymbol(p.baseUnit)} · {t("inv.stock")} {num(p.stock, 2)} → {num(p.stock + l.displayQty * l.factor, 2)}
+                      </p>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </Card>
+
+          <div className="grid grid-cols-2 gap-2">
+            <Field label={t("pos.discount")}><Input value={discount} inputMode="decimal" onChange={(e) => setDiscount(e.target.value.replace(/[^\d.]/g, ""))} className="tnum font-extrabold" /></Field>
+            <Field label={t("pur.total")}><Input value={money(totals.total)} readOnly className="tnum bg-ink-50 font-extrabold dark:bg-white/5" /></Field>
+            <Field label={t("pos.cash")}><Input value={paidCash} inputMode="decimal" onChange={(e) => setPaidCash(e.target.value.replace(/[^\d.]/g, ""))} className="tnum font-extrabold" /></Field>
+            <Field label={t("led.bank")}><Input value={paidBank} inputMode="decimal" onChange={(e) => setPaidBank(e.target.value.replace(/[^\d.]/g, ""))} className="tnum font-extrabold" /></Field>
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            <Button size="xs" variant="outline" onClick={() => { setPaidCash(totals.total.toFixed(2)); setPaidBank("0"); }}>{t("pos.payCash")} 100%</Button>
+            <Button size="xs" variant="outline" onClick={() => { setPaidCash("0"); setPaidBank("0"); }}>{t("pos.payCredit")} 100%</Button>
+            <Button size="xs" variant="outline" onClick={() => { setPaidCash((totals.total / 2).toFixed(2)); setPaidBank("0"); }}>50 / 50</Button>
+          </div>
+          <div className={cx("rounded-2xl p-3 text-[12px] font-extrabold", credit > 0 ? "bg-rose-50 text-rose-800 dark:bg-rose-500/10 dark:text-rose-200" : "bg-emerald-50 text-emerald-800 dark:bg-emerald-500/10 dark:text-emerald-200")}>
+            {credit > 0 ? `${t("led.remaining")} ${t("led.debt")}: ${money(credit)} → ${supplier?.name ?? ""} (${money((supplier?.balance ?? 0) + credit)})` : `${t("pos.paid")} ${money(paid)} · ${t("led.noDebt")}`}
+          </div>
+          <Field label={`${t("pos.note")} (${t("common.optional")})`}>
+            <Input value={note} onChange={(e) => setNote(e.target.value)} placeholder={lang === "ar" ? "فاتورة المورد رقم 4512" : "Supplier invoice #4512"} />
+          </Field>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+/**
+ * Open amount for purchases. With `onAddLine` it feeds a draft purchase invoice;
+ * without it, it records a complete purchase on the spot (supplier + cash/bank/credit).
+ * Either way it creates/reuses a REAL catalogue item so stock, cost, capital, supplier
+ * debt, staff purchase stats and every report are affected exactly like a normal product.
+ */
+function FreePurchaseModal({ onClose, onAddLine }: { onClose: () => void; onAddLine?: (l: CartLine) => void }) {
+  const { t, money, num, unitName } = useI18n();
+  const { snap, recordPurchase, openProduct, notify } = useStore();
+  const [margin, setMargin] = useState<number>(snap?.shop.defaultMargin ?? 15);
+  const [supplierId, setSupplierId] = useState(snap?.suppliers[0]?.id ?? "");
+  const [desc, setDesc] = useState("");
+  const [price, setPrice] = useState("");
+  const [qty, setQty] = useState("1");
+  const [family, setFamily] = useState("count");
+  const [unit, setUnit] = useState("unit_service");
+  const [paidCash, setPaidCash] = useState("");
+  const [paidBank, setPaidBank] = useState("");
+  if (!snap) return null;
+
+  const q = Number(qty || 0);
+  const p = Number(price || 0);
+  const total = Math.round(q * p * 100) / 100;
+  const paid = Number(paidCash || 0) + Number(paidBank || 0);
+  const credit = Math.max(0, total - paid);
+  const supplier = snap.suppliers.find((s) => s.id === supplierId) ?? null;
+
+  const build = () => {
+    const prod = openProduct({
+      name: desc.trim() || t("free.purchaseDefault"), unit,
+      costPrice: p, sellPrice: sellFromMargin(p, margin), kind: "purchase",
+    });
+    if (!prod) return null;
+    return lineFrom(prod, { unit, qty: q, price: p });
+  };
+
+  const submit = () => {
+    if (total <= 0) { notify(t("free.price"), "warn"); return; }
+    const line = build();
+    if (!line) return;
+    if (onAddLine) { onAddLine(line); onClose(); return; }
+    const res = recordPurchase({
+      lines: [line], discount: 0, supplierId: supplier?.id ?? null, supplierName: supplier?.name ?? null,
+      note: desc || t("free.purchase"), paidCash: Number(paidCash || 0), paidBank: Number(paidBank || 0), paidCredit: credit,
+    });
+    if (res) { notify(`${t("free.created")} · ${res.ref} · ${money(res.total)}`); onClose(); }
+  };
+
+  return (
+    <Modal open onClose={onClose} size="md" icon="cash" title={t("free.purchase")} sub={t("free.sub")}
+      footer={<Button block size="lg" icon="check" disabled={total <= 0} onClick={submit}>{onAddLine ? t("common.add") : t("pur.receive")} · {money(total)}</Button>}>
+      <div className="space-y-3">
+        <div className="rounded-2xl bg-ink-950 p-3 text-white dark:bg-white dark:text-ink-950">
+          <div className="flex items-end justify-between gap-3">
+            <div>
+              <p className="text-[10.5px] font-extrabold uppercase opacity-70">{t("free.total")}</p>
+              <p className="tnum text-3xl font-extrabold">{money(total)}</p>
+            </div>
+            {!onAddLine ? (
+              <div className="text-end">
+                <p className="text-[10.5px] font-extrabold uppercase opacity-70">{t("led.remaining")}</p>
+                <p className="tnum text-lg font-extrabold">{money(credit)}</p>
+              </div>
+            ) : null}
+          </div>
+          <p className="tnum mt-1 text-[10.5px] font-bold opacity-75">{num(q, 3)} {unitSymbol(unit)} × {money(p)} · {t("inv.stock")} +{num(q, 3)}</p>
+        </div>
+
+        <div className="rounded-2xl border border-ink-100 p-3 dark:border-white/10">
+          <p className="mb-2 flex items-center gap-1.5 text-xs font-extrabold text-ink-700 dark:text-ink-100">
+            <Icon name="scale" size={14} /> {t("free.chooseUnit")}
+            <span className="ms-auto text-[10px] font-bold text-ink-400">{t("free.allUnits")}</span>
+          </p>
+          <div className="mb-2 flex flex-wrap gap-1.5">
+            {FAMILIES.map((f) => (
+              <button key={f.id} onClick={() => { setFamily(f.id); const first = UNITS.find((u) => u.family === f.id); if (first) setUnit(first.id); }}
+                className={cx("rounded-lg border px-2.5 py-1.5 text-[11px] font-extrabold transition", family === f.id ? "border-brand-500 bg-brand-500 text-white" : "border-ink-200 text-ink-600 hover:border-brand-400 dark:border-white/10 dark:text-ink-200")}>
+                {f.n[typeof document !== "undefined" ? document.documentElement.lang.slice(0, 2) : "en"] ?? f.n.en}
+              </button>
+            ))}
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {UNITS.filter((u) => u.family === family).map((u) => (
+              <button key={u.id} onClick={() => setUnit(u.id)}
+                className={cx("flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-[11px] font-extrabold transition", unit === u.id ? "border-gold-500 bg-gold-400/25 text-ink-900 dark:text-white" : "border-ink-200 text-ink-600 hover:border-gold-400 dark:border-white/10 dark:text-ink-200")}>
+                <span className="tnum">{u.symbol}</span><span className="hidden sm:inline">{unitName(u.id)}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="grid gap-2 sm:grid-cols-2">
+          <Field label={`${t("free.unitPrice")} / ${unitSymbol(unit)}`} required>
+            <Input value={price} inputMode="decimal" onChange={(e) => setPrice(e.target.value.replace(/[^\d.]/g, ""))} className="tnum text-center text-xl font-extrabold" autoFocus />
+          </Field>
+          <Field label={`${t("free.qty")} (${unitSymbol(unit)})`}>
+            <Input value={qty} inputMode="decimal" onChange={(e) => setQty(e.target.value.replace(/[^\d.]/g, ""))} className="tnum text-center text-xl font-extrabold" />
+          </Field>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5 rounded-2xl border border-ink-100 p-2 dark:border-white/10">
+          <span className="flex items-center gap-1 text-[10.5px] font-extrabold text-ink-500 dark:text-ink-300"><Icon name="percent" size={11} /> {t("free.margin")}:</span>
+          {MARGIN_PRESETS.map((m) => (
+            <button key={m} onClick={() => setMargin(m)}
+              className={cx("tnum rounded-lg border px-2 py-1 text-[10.5px] font-extrabold transition", margin === m ? "border-mint-500 bg-mint-500 text-white" : "border-ink-200 text-ink-600 hover:border-mint-400 dark:border-white/10 dark:text-ink-200")}>
+              {num(m, 1)}%
+            </button>
+          ))}
+          <span className="tnum ms-auto text-[10.5px] font-extrabold text-brand-700 dark:text-brand-300">
+            {t("free.sellComputed")}: {money(sellFromMargin(p, margin))}
+          </span>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="text-[10.5px] font-extrabold text-ink-400">{t("free.presets")}:</span>
+          {[10, 50, 100, 200, 500, 1000, 2000].map((v) => (
+            <button key={v} onClick={() => setPrice(String(v))} className="tnum rounded-lg border border-ink-200 px-2.5 py-1 text-[11px] font-extrabold transition hover:border-brand-500 hover:bg-brand-50 dark:border-white/10">{money(v)}</button>
+          ))}
+        </div>
+
+        <Field label={`${t("free.desc")} (${t("common.optional")})`}>
+          <Input value={desc} onChange={(e) => setDesc(e.target.value)} placeholder={t("free.purchaseDefault")} />
+        </Field>
+
+        {!onAddLine ? (
+          <div className="space-y-2 rounded-2xl border border-ink-100 p-3 dark:border-white/10">
+            <Field label={`${t("pur.supplier")} (${t("common.optional")})`}>
+              <Select value={supplierId} onChange={(e) => setSupplierId(e.target.value)}>
+                <option value="">{t("common.none")}</option>
+                {snap.suppliers.map((sp) => <option key={sp.id} value={sp.id}>{sp.code ?? ""} — {sp.name} · {t("led.debt")} {money(sp.balance)}</option>)}
+              </Select>
+            </Field>
+            <div className="grid grid-cols-2 gap-2">
+              <Field label={t("pos.cash")}><Input value={paidCash} inputMode="decimal" placeholder="0" onChange={(e) => setPaidCash(e.target.value.replace(/[^\d.]/g, ""))} className="tnum font-extrabold" /></Field>
+              <Field label={t("led.bank")}><Input value={paidBank} inputMode="decimal" placeholder="0" onChange={(e) => setPaidBank(e.target.value.replace(/[^\d.]/g, ""))} className="tnum font-extrabold" /></Field>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              <Button size="xs" variant="outline" onClick={() => { setPaidCash(total.toFixed(2)); setPaidBank("0"); }}>{t("pos.payCash")} 100%</Button>
+              <Button size="xs" variant="outline" onClick={() => { setPaidCash("0"); setPaidBank("0"); }}>{t("pos.payCredit")} 100%</Button>
+              <Button size="xs" variant="outline" onClick={() => { setPaidCash("0"); setPaidBank(total.toFixed(2)); }}>{t("led.bank")} 100%</Button>
+            </div>
+            {credit > 0 ? (
+              <p className="rounded-xl bg-rose-50 p-2.5 text-[11px] font-extrabold text-rose-700 dark:bg-rose-500/10 dark:text-rose-300">
+                {t("led.remaining")} {money(credit)} → {supplier?.name ?? t("common.none")}{supplier ? ` (${t("led.debt")} ${money(supplier.balance + credit)})` : ""}
+              </p>
+            ) : null}
+          </div>
+        ) : null}
+
+        <Keypad onKey={(k) => setPrice((v) => (k === "." && v.includes(".") ? v : (v + k).slice(0, 10)))} onBack={() => setPrice((v) => v.slice(0, -1))} />
+
+        <p className="flex items-start gap-2 rounded-xl bg-emerald-50 p-2.5 text-[11px] font-extrabold text-emerald-800 dark:bg-emerald-500/10 dark:text-emerald-200">
+          <Icon name="box" size={14} className="mt-0.5 shrink-0" />
+          <span>{t("free.affects")} — {t("free.category")}</span>
+        </p>
+      </div>
+    </Modal>
+  );
+}

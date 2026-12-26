@@ -1,0 +1,133 @@
+/**
+ * Native bridges — one API for every packaging target:
+ *  • Android / Huawei WebView wrapper  → window.TahiroAndroid
+ *  • Desktop (Electron/Tauri) wrapper  → window.TahiroDesktop
+ *  • Plain browser / installed PWA     → standard web APIs (print, share, clipboard)
+ * Plus a hardware barcode-scanner listener (USB/Bluetooth HID + scanner intents).
+ */
+import { useEffect } from "react";
+
+export type NativeBridge = {
+  print?: (html?: string) => void;
+  share?: (text: string, title?: string) => void;
+  scan?: () => void;
+  toast?: (message: string) => void;
+  keepAwake?: (on: boolean) => void;
+  version?: string;
+  platform?: string;
+  deviceId?: string;
+};
+
+declare global {
+  interface Window {
+    TahiroAndroid?: NativeBridge;
+    TahiroDesktop?: NativeBridge;
+  }
+}
+
+export const bridge = (): NativeBridge | null =>
+  typeof window === "undefined" ? null : window.TahiroAndroid ?? window.TahiroDesktop ?? null;
+
+export const isNative = () => Boolean(bridge());
+
+export const nativeVersion = () => bridge()?.version ?? "1.0.0";
+
+export const nativePlatform = (): string => {
+  const b = bridge();
+  if (b?.platform) return b.platform;
+  if (typeof navigator === "undefined") return "server";
+  const ua = navigator.userAgent;
+  if (/HarmonyOS|HUAWEI|Honor/i.test(ua)) return "huawei";
+  if (/Android/i.test(ua)) return "android";
+  if (/iPhone|iPad|iPod/i.test(ua)) return "ios";
+  if (/Windows/i.test(ua)) return "windows";
+  if (/Mac OS X/i.test(ua)) return "macos";
+  if (/Linux/i.test(ua)) return "linux";
+  return "web";
+};
+
+export const isStandalone = (): boolean => {
+  if (typeof window === "undefined") return false;
+  if (bridge()) return true;
+  const nav = navigator as Navigator & { standalone?: boolean };
+  return Boolean(nav.standalone) || window.matchMedia?.("(display-mode: standalone)").matches === true;
+};
+
+/** Prints through the native thermal-printer bridge when present, else the browser dialog. */
+export function nativePrint(html?: string): boolean {
+  const b = bridge();
+  if (b?.print) {
+    try { b.print(html); return true; } catch { /* fall through */ }
+  }
+  if (typeof window !== "undefined") window.print();
+  return false;
+}
+
+/** Shares through the native bridge → Web Share API → clipboard (works everywhere). */
+export async function nativeShare(text: string, title?: string): Promise<"native" | "shared" | "copied" | "failed"> {
+  const b = bridge();
+  if (b?.share) {
+    try { b.share(text, title); return "native"; } catch { /* fall through */ }
+  }
+  try {
+    if (typeof navigator !== "undefined" && navigator.share) {
+      await navigator.share({ text, title });
+      return "shared";
+    }
+  } catch { /* user cancelled */ }
+  try {
+    await navigator.clipboard.writeText(text);
+    return "copied";
+  } catch {
+    return "failed";
+  }
+}
+
+/** Asks the wrapper to fire its hardware scanner (laser/imager) once. */
+export function nativeScan() {
+  bridge()?.scan?.();
+  window.dispatchEvent(new CustomEvent("tahiro:scan-requested"));
+}
+
+export function nativeKeepAwake(on: boolean) {
+  bridge()?.keepAwake?.(on);
+}
+
+export function nativeToast(message: string) {
+  bridge()?.toast?.(message);
+}
+
+/**
+ * Hardware barcode scanner support:
+ *  1. scanner intents forwarded by the Android/Huawei wrapper (`tahiro:barcode` CustomEvent)
+ *  2. HID scanners (USB/Bluetooth) that type the code + Enter anywhere on the page
+ */
+export function useBarcodeScanner(onCode: (code: string) => void) {
+  useEffect(() => {
+    let buf = "";
+    let last = 0;
+    const onKey = (e: KeyboardEvent) => {
+      const el = e.target as HTMLElement | null;
+      if (el && /input|textarea|select/i.test(el.tagName)) return; // focused field handles it
+      const now = Date.now();
+      if (now - last > 150) buf = "";
+      last = now;
+      if (e.key === "Enter") {
+        if (buf.length >= 4) { e.preventDefault(); onCode(buf); }
+        buf = "";
+        return;
+      }
+      if (/^[0-9A-Za-z-]$/.test(e.key)) buf += e.key;
+    };
+    const onNative = (e: Event) => {
+      const detail = (e as CustomEvent<{ code?: string }>).detail;
+      if (detail?.code) onCode(String(detail.code));
+    };
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("tahiro:barcode", onNative as EventListener);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("tahiro:barcode", onNative as EventListener);
+    };
+  }, [onCode]);
+}

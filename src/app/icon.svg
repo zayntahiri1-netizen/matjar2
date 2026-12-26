@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#071a34"/>
+      <stop offset="52%" stop-color="#0e7490"/>
+      <stop offset="100%" stop-color="#2dd4bf"/>
+    </linearGradient>
+    <linearGradient id="shine" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity=".28"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="arrow" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0%" stop-color="#a5f3fc"/>
+      <stop offset="100%" stop-color="#ffffff"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="116" fill="url(#bg)"/>
+  <rect width="512" height="512" rx="116" fill="url(#shine)"/>
+  <!-- shield / smart till -->
+  <path d="M256 78l132 46v118c0 84-56 152-132 182-76-30-132-98-132-182V124z" fill="#04121f" fill-opacity=".34" stroke="#ffffff" stroke-opacity=".55" stroke-width="10"/>
+  <!-- barcode lines -->
+  <g fill="#ffffff" fill-opacity=".82">
+    <rect x="168" y="300" width="12" height="66" rx="6"/>
+    <rect x="192" y="300" width="7" height="66" rx="3.5"/>
+    <rect x="210" y="300" width="14" height="66" rx="7"/>
+    <rect x="236" y="300" width="7" height="66" rx="3.5"/>
+    <rect x="255" y="300" width="12" height="66" rx="6"/>
+    <rect x="279" y="300" width="7" height="66" rx="3.5"/>
+    <rect x="298" y="300" width="14" height="66" rx="7"/>
+    <rect x="324" y="300" width="7" height="66" rx="3.5"/>
+  </g>
+  <!-- geometric T -->
+  <path d="M180 132h152v46h-52v96h-48v-96h-52z" fill="#ffffff"/>
+  <!-- growth arrow -->
+  <path d="M196 268l58-52 40 30 76-72" fill="none" stroke="url(#arrow)" stroke-width="22" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M352 152h44v44z" fill="#ffffff"/>
+</svg>

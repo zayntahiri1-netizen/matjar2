@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>المتجر</title>
+  <meta name="description" content="منتجات المتجر وأسعارها وتوفرها مباشرة، والطلب عبر واتساب.">
+  <meta name="theme-color" content="#f6f8f4">
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="icon" href="/icons/favicon-32.png" sizes="32x32" type="image/png">
+  <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+  <link rel="stylesheet" href="/fonts.css">
+  <link rel="stylesheet" href="/styles.css">
+  <script>
+    (function () {
+      try {
+        var l = JSON.parse(localStorage.getItem("matjar.lang.v1") || "null");
+        if (l === "fr" || l === "en") { document.documentElement.lang = l; document.documentElement.dir = "ltr"; }
+      } catch (e) {}
+    })();
+  </script>
+</head>
+<body>
+  <div class="band" aria-hidden="true"></div>
+  <header id="header" class="top"></header>
+  <main>
+    <div class="tools">
+      <label class="search">
+        <span id="q-label" class="sr">ابحث عن منتج</span>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10.5 3a7.5 7.5 0 0 1 5.96 12.05l4.24 4.25-1.41 1.41-4.25-4.24A7.5 7.5 0 1 1 10.5 3zm0 2a5.5 5.5 0 1 0 0 11 5.5 5.5 0 0 0 0-11z"/></svg>
+        <input id="q" type="search" enterkeyhint="search" autocomplete="off" placeholder="ابحث عن منتج">
+      </label>
+      <div id="chips" class="chips" role="toolbar"></div>
+    </div>
+    <section id="grid" class="grid" aria-live="polite"><p class="note">جارٍ تحميل المنتجات…</p></section>
+    <p id="live" class="live"></p>
+  </main>
+  <div id="bar" class="bar"></div>
+  <div id="sheet" class="sheet" hidden>
+    <div id="sheet-panel" class="panel" role="dialog" aria-modal="true" aria-labelledby="sheet-title"></div>
+  </div>
+  <noscript><p class="note">فعّل JavaScript لعرض المنتجات.<br>Activez JavaScript pour voir les produits.</p></noscript>
+  <script type="module" src="/assets/app.js"></script>
+</body>
+</html>

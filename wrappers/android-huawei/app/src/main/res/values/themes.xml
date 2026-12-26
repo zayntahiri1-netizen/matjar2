@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="tahiro_bg">#060f1d</color>
+    <color name="tahiro_brand">#0e7490</color>
+    <color name="tahiro_mint">#2dd4bf</color>
+
+    <style name="Theme.Tahiro" parent="Theme.MaterialComponents.DayNight.NoActionBar">
+        <item name="colorPrimary">@color/tahiro_brand</item>
+        <item name="colorPrimaryDark">@color/tahiro_bg</item>
+        <item name="colorAccent">@color/tahiro_mint</item>
+        <item name="android:statusBarColor">@color/tahiro_bg</item>
+        <item name="android:navigationBarColor">@color/tahiro_bg</item>
+        <item name="android:windowBackground">@color/tahiro_bg</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+
+    <style name="Theme.Tahiro.Splash" parent="Theme.Tahiro">
+        <item name="android:windowBackground">@drawable/splash_background</item>
+    </style>
+</resources>

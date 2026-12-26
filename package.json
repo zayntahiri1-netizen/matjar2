@@ -1,0 +1,41 @@
+{
+  "name": "nextjs-postgresql-template",
+  "private": true,
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "build:store": "node storefront/build.mjs",
+    "build:all": "npm run build && npm run build:store",
+    "start": "npx serve out",
+    "lint": "eslint .",
+    "typecheck": "tsc --noEmit",
+    "test": "tsx --tsconfig tsconfig.json --test tests/sync-engine.test.ts tests/store-integration.test.tsx tests/storefront.test.ts"
+  },
+  "dependencies": {
+    "@types/jsbarcode": "^3.11.4",
+    "drizzle-orm": "0.45.2",
+    "firebase": "^13.5.1",
+    "jsbarcode": "^3.12.3",
+    "next": "16.4.6",
+    "react": "19.2.6",
+    "react-dom": "19.2.6",
+    "sharp": "^0.35.6"
+  },
+  "devDependencies": {
+    "@fontsource/ibm-plex-sans-arabic": "^6.0.0",
+    "@fontsource/reem-kufi": "^6.0.0",
+    "@tailwindcss/postcss": "4.1.17",
+    "@types/jsdom": "^30.0.0",
+    "@types/node": "22.19.15",
+    "@types/react": "19.2.14",
+    "@types/react-dom": "19.2.3",
+    "esbuild": "^0.27.7",
+    "eslint": "9.39.4",
+    "eslint-config-next": "16.4.6",
+    "jsdom": "^26.1.0",
+    "postcss": "8.5.23",
+    "tailwindcss": "4.1.17",
+    "tsx": "^4.23.16",
+    "typescript": "5.9.3"
+  }
+}

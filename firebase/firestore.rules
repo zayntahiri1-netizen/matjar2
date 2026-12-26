@@ -1,0 +1,43 @@
+rules_version = '2';
+
+// Who may read and change the shop's private data (website, Android app, desktop program):
+// the e-mail addresses in `owners`, and only once Firebase has confirmed that the inbox is
+// theirs (email_verified), so nobody can take the shop by signing up first with the owner's address.
+//
+// The list is written at deploy time by scripts/termux-deploy.sh, so no address is kept in the
+// public repository: by default the Google account signed in to the Firebase CLI, or the
+// addresses in ADMIN_EMAILS="a@x.com,b@y.com" (remembered for later releases).
+// The placeholder below matches no account, so rules deployed without the script lock the shop.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isOwner() {
+      let owners = ['owners-are-written-by-scripts-termux-deploy-sh'];
+      return request.auth != null
+        && request.auth.token.email is string
+        && request.auth.token.email_verified == true
+        && request.auth.token.email.lower() in owners;
+    }
+
+    // stores/main and every list of the shop: products, sales, customers, debts…
+    match /stores/{storeId} {
+      allow read, write: if isOwner();
+
+      match /{entity}/{docId} {
+        allow read, write: if isOwner() && entity != '_batches';
+      }
+
+      // sync receipts: created once and never overwritten, so a replayed batch is refused as a whole
+      match /_batches/{batchId} {
+        allow read, create: if isOwner();
+        allow update, delete: if false;
+      }
+    }
+
+    // public storefront: names, selling prices and availability only — readable by everyone
+    match /storefront/{storeId} {
+      allow read: if true;
+      allow write: if isOwner();
+    }
+  }
+}

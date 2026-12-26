@@ -1,0 +1,13 @@
+{
+  "projects": {
+    "default": "matjar1-a6721"
+  },
+  "targets": {
+    "matjar1-a6721": {
+      "hosting": {
+        "admin": ["matjar1-a6721"],
+        "store": ["matjar1-a6721-store"]
+      }
+    }
+  }
+}

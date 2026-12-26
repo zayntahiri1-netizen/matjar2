@@ -1,0 +1,455 @@
+"use client";
+
+import Link from "next/link";
+import React, { useMemo, useState } from "react";
+import { useI18n } from "@/lib/i18n";
+import { useStore } from "@/lib/store";
+import { PageBody, PageHead, SectionCard } from "@/components/Page";
+import { Badge, Button, Card, EmptyState, Icon, Progress, StatTile, cx } from "@/components/ui";
+import { BarChart, Donut, RatioBar, Sparkline, TrendChart } from "@/components/charts";
+import { capital, dailySeries, deadStock, expirySoon, kpis, lowStock, monthlySeries, productStats, rangeFor, ratios, staffStats } from "@/lib/metrics";
+import { unitSymbol } from "@/lib/units";
+import { InvoiceSheet } from "@/components/InvoiceSheet";
+import { buildAlerts, SEVERITY_TONE } from "@/lib/alerts";
+import { ZReport } from "@/components/ZReport";
+
+export default function DashboardPage() {
+  const { t, money, num, pct, date } = useI18n();
+  const { snap, notify } = useStore();
+  const [period, setPeriod] = useState<"today" | "week" | "month">("today");
+  const [chartMode, setChartMode] = useState<"daily" | "monthly">("daily");
+  const [invoiceId, setInvoiceId] = useState<string | null>(null);
+  const [zOpen, setZOpen] = useState(false);
+
+  const alerts = useMemo(() => {
+    if (!snap) return [];
+    return buildAlerts(snap, 0, snap.shifts.filter((x) => !x.closedAt).length).filter((a) => a.severity !== "ok");
+  }, [snap]);
+
+  const data = useMemo(() => {
+    if (!snap) return null;
+    const r = rangeFor(period);
+    const prev = rangeFor(period === "today" ? "week" : "month");
+    const k = kpis(snap, r);
+    const kPrev = kpis(snap, { from: prev.from - (prev.to - prev.from), to: prev.from, label: "" });
+    return {
+      r, k, kPrev,
+      cap: capital(snap),
+      ratio: ratios(snap, r),
+      series: chartMode === "daily" ? dailySeries(snap, period === "today" ? 14 : 30) : monthlySeries(snap, 6),
+      top: productStats(snap, r).filter((s) => s.soldQty > 0).sort((a, b) => b.soldValue - a.soldValue).slice(0, 6),
+      low: lowStock(snap).slice(0, 6),
+      exp: expirySoon(snap, 30).slice(0, 5),
+      dead: deadStock(snap, 30).slice(0, 5),
+      staff: staffStats(snap, r).filter((s) => s.invoices > 0).sort((a, b) => b.soldCash + b.soldCredit - (a.soldCash + a.soldCredit)),
+      recent: [
+        ...snap.sales.slice(0, 6).map((s) => ({ id: s.id, at: s.createdAt, kind: "sale" as const, icon: "cart" as const, title: `${s.ref} · ${s.customerName ?? t("pos.walkIn")}`, value: s.total, tone: s.paidCredit > 0 ? ("amber" as const) : ("mint" as const), sub: `${s.staffName ?? ""} · ${s.status}` })),
+        ...snap.payments.slice(0, 3).map((p) => ({ id: p.id, at: p.createdAt, kind: "pay" as const, icon: "wallet" as const, title: `${p.direction === "in" ? t("led.collect") : t("led.pay")} · ${p.partyName}`, value: p.amount, tone: ("teal" as const), sub: p.method })),
+      ].sort((a, b) => (a.at < b.at ? 1 : -1)).slice(0, 8),
+    };
+  }, [snap, period, chartMode, t]);
+
+  if (!snap || !data) {
+    return (
+      <div className="grid h-full place-items-center">
+        <div className="w-full max-w-md space-y-3 p-6">
+          <div className="h-9 w-52 animate-pulse rounded-xl bg-ink-100 dark:bg-white/10" />
+          <div className="grid grid-cols-2 gap-3">
+            {[0, 1, 2, 3].map((i) => <div key={i} className="h-28 animate-pulse rounded-2xl bg-ink-100 dark:bg-white/10" />)}
+          </div>
+          <p className="text-center text-xs font-bold text-ink-400">{t("common.loading")}</p>
+        </div>
+      </div>
+    );
+  }
+
+  const { k, cap, ratio, series } = data;
+  const trendPct = data.kPrev.revenue > 0 ? ((k.revenue - data.kPrev.revenue) / data.kPrev.revenue) * 100 : 0;
+
+  return (
+    <div className="flex h-full flex-col">
+      <PageHead
+        icon="dashboard"
+        title={`${t("nav.dashboard")} · ${snap.shop.name}`}
+        sub={`${date(new Date().toISOString(), "full")} · ${t("common.device")}`}
+        actions={
+          <>
+            <div className="flex rounded-xl border border-ink-200 bg-white p-0.5 dark:border-white/10 dark:bg-white/5">
+              {(["today", "week", "month"] as const).map((p) => (
+                <button key={p} onClick={() => setPeriod(p)}
+                  className={cx("rounded-[10px] px-2.5 py-1.5 text-[11px] font-extrabold transition", period === p ? "bg-brand-600 text-white" : "text-ink-500 hover:text-ink-800 dark:text-ink-300")}>
+                  {t(`rep.${p === "week" ? "week" : p === "month" ? "month" : "today"}`)}
+                </button>
+              ))}
+            </div>
+            <Button size="sm" variant="outline" icon="printer" onClick={() => setZOpen(true)}>{t("z.title")}</Button>
+            <Link href="/pos"><Button size="sm" icon="cart">{t("act.newSale")}</Button></Link>
+          </>
+        }
+      />
+
+      <PageBody>
+        {/* KPI row */}
+        <div className="grid grid-cols-2 gap-2.5 sm:gap-3 xl:grid-cols-4">
+          <StatTile big icon="trend" tone="mint" label={period === "today" ? t("kpi.profitToday") : t("kpi.profitMonth")}
+            value={money(k.netProfit)} trend={trendPct}
+            sub={`${t("rep.revenue")} ${money(k.revenue)} · ${t("kpi.invoices")} ${num(k.invoices, 0)}`} />
+          <StatTile big icon="wallet" tone="teal" label={t("kpi.liquidity")} value={money(cap.liquidity)}
+            sub={`${t("kpi.drawer")} ${money(cap.drawer)} · ${t("kpi.bank")} ${money(cap.bank)}`} />
+          <StatTile big icon="bank" tone="indigo" label={t("kpi.capital")} value={money(cap.capital)}
+            sub={`${t("kpi.stockValue")} ${money(cap.stockValue)}`} />
+          <StatTile big icon="book" tone={cap.netDebt >= 0 ? "gold" : "rose"} label={t("kpi.netDebt")} value={money(cap.netDebt)}
+            sub={`${t("kpi.receivables")} ${money(cap.receivables)} − ${t("kpi.payables")} ${money(cap.payables)}`} />
+        </div>
+
+        {/* smart alerts strip */}
+        {alerts.length ? (
+          <div className="thin-scroll mt-3 flex gap-2 overflow-x-auto pb-1">
+            {alerts.slice(0, 5).map((a) => (
+              <Link key={a.id} href={a.href}
+                className={cx("flex shrink-0 items-center gap-2 rounded-2xl border px-3 py-2 transition hover:-translate-y-0.5 hover:shadow-card",
+                  a.severity === "critical" ? "border-rose-200 bg-rose-50/80 dark:border-rose-500/25 dark:bg-rose-500/[0.08]"
+                    : a.severity === "warn" ? "border-amber-200 bg-amber-50/80 dark:border-amber-500/25 dark:bg-amber-500/[0.08]"
+                    : "border-ink-100 bg-white dark:border-white/[0.07] dark:bg-ink-900/70")}>
+                <Icon name={a.icon} size={16} className={a.severity === "critical" ? "text-rose-600" : a.severity === "warn" ? "text-amber-600" : "text-brand-600"} />
+                <span className="min-w-0">
+                  <span className="block max-w-[15rem] truncate text-[11.5px] font-extrabold">{t(a.titleKey)}</span>
+                  <span className="tnum block text-[10.5px] font-bold text-ink-400">
+                    {a.value ? (a.id === "safety" ? `${num(a.value, 1)}%` : a.id === "overlimit" || a.id === "lowstock" || a.id === "expiry" || a.id === "reorder" || a.id === "shift" || a.id === "sync" ? `${num(a.value, 0)} ${t("common.product")}` : money(a.value)) : ""} · {t("notif.fix")} ›
+                  </span>
+                </span>
+                <Badge tone={SEVERITY_TONE[a.severity]}>{t(a.severity === "critical" ? "notif.critical" : a.severity === "warn" ? "notif.warn" : "notif.info")}</Badge>
+              </Link>
+            ))}
+          </div>
+        ) : null}
+
+        {/* live capital equation */}
+        <Card className="mt-3 overflow-hidden">
+          <div className="flex flex-wrap items-center gap-2 border-b border-ink-100 px-3.5 py-2.5 dark:border-white/[0.07]">
+            <Icon name="layers" size={16} className="text-brand-600" />
+            <h3 className="text-[13.5px] font-extrabold text-ink-900 dark:text-white">{t("dash.equation")}</h3>
+            <p className="ms-auto hidden text-[11px] font-bold text-ink-400 sm:block">{t("dash.equationHint")}</p>
+          </div>
+          <div className="grid grid-cols-2 items-stretch gap-2 p-3 sm:grid-cols-5">
+            <EqTile label={t("kpi.liquidity")} value={money(cap.liquidity)} detail={`${t("kpi.drawer")} ${money(cap.drawer)} + ${t("kpi.bank")} ${money(cap.bank)}`} sign="" tone="teal" icon="wallet" />
+            <EqTile label={t("kpi.stockValue")} value={money(cap.stockValue)} detail={`${snap.products.length} ${t("common.product")} · ${t("rep.revenue")} ${money(cap.retailValue)}`} sign="+" tone="indigo" icon="box" />
+            <EqTile label={t("kpi.receivables")} value={money(cap.receivables)} detail={`${snap.customers.filter((c) => c.balance > 0).length} ${t("led.customers")}`} sign="+" tone="gold" icon="users" />
+            <EqTile label={t("kpi.payables")} value={money(cap.payables)} detail={`${snap.suppliers.filter((s) => s.balance > 0).length} ${t("led.suppliers")}`} sign="−" tone="rose" icon="truck" />
+            <EqTile label={t("kpi.capital")} value={money(cap.capital)} detail={`${t("inv.margin")} ${pct(k.margin)}`} sign="=" tone="mint" icon="bank" big />
+          </div>
+        </Card>
+
+        {/* cash vs credit + safety */}
+        <div className="mt-3 grid gap-3 lg:grid-cols-3">
+          <SectionCard title={t("dash.cashVsCredit")} sub={t("rep.cashCreditRatio")} icon="percent" className="lg:col-span-2">
+            <div className="space-y-4">
+              <div>
+                <p className="mb-1.5 text-[11px] font-extrabold text-ink-500 dark:text-ink-300">{t("rep.salesByMethod")}</p>
+                <RatioBar
+                  format={(v) => money(v)}
+                  markerPct={snap.shop.debtSafetyRatio}
+                  markerLabel={`${t("dash.safety")} ${snap.shop.debtSafetyRatio}%`}
+                  segments={[
+                    { label: t("pos.cash"), value: k.cashSales, color: "#14b8a6" },
+                    { label: t("pos.card"), value: k.cardSales, color: "#0ea5e9" },
+                    { label: t("pos.credit"), value: k.creditSales, color: "#f59e0b" },
+                  ]}
+                />
+              </div>
+              <div>
+                <p className="mb-1.5 text-[11px] font-extrabold text-ink-500 dark:text-ink-300">{t("rep.purchasesByMethod")}</p>
+                <RatioBar
+                  format={(v) => money(v)}
+                  segments={[
+                    { label: t("pos.cash"), value: data.k.purchaseCash, color: "#6366f1" },
+                    { label: t("led.bank"), value: data.k.purchaseBank, color: "#8b5cf6" },
+                    { label: t("pos.credit"), value: data.k.purchaseCredit, color: "#ef4444" },
+                  ]}
+                />
+              </div>
+              <div className="grid grid-cols-3 gap-2">
+                <MiniStat label={t("kpi.cashRatio")} value={`${num(ratio.cashPct + ratio.cardPct, 0)}%`} tone="mint" />
+                <MiniStat label={t("rep.creditSales")} value={`${num(ratio.creditPct, 0)}%`} tone={ratio.safetyBreached ? "rose" : "gold"} />
+                <MiniStat label={t("kpi.sellThrough")} value={pct(ratio.sellThrough)} tone="teal" />
+              </div>
+              {ratio.safetyBreached ? (
+                <p className="flex items-center gap-2 rounded-xl bg-rose-50 px-3 py-2 text-[11.5px] font-extrabold text-rose-700 dark:bg-rose-500/10 dark:text-rose-300">
+                  <Icon name="alert" size={14} /> {t("dash.safetyWarn")}
+                </p>
+              ) : null}
+            </div>
+          </SectionCard>
+
+          <SectionCard title={t("dash.quick")} sub={t("app.specialty")} icon="sparkle">
+            <div className="grid grid-cols-2 gap-2">
+              {[
+                { href: "/pos", icon: "cart" as const, label: t("act.newSale"), tone: "from-brand-600 to-mint-500 text-white" },
+                { href: "/purchases", icon: "truck" as const, label: t("act.newPurchase"), tone: "from-indigo-600 to-indigo-400 text-white" },
+                { href: "/pos?free=1", icon: "cash" as const, label: t("free.sale"), tone: "from-gold-500 to-amber-300 text-ink-900" },
+                { href: "/ledger", icon: "book" as const, label: t("act.collect"), tone: "from-amber-500 to-amber-300 text-ink-900" },
+                { href: "/expenses", icon: "wallet" as const, label: t("act.expense"), tone: "from-rose-600 to-rose-400 text-white" },
+                { href: "/inventory", icon: "box" as const, label: t("act.product"), tone: "from-ink-800 to-ink-600 text-white" },
+                { href: "/staff", icon: "clock" as const, label: t("act.shift"), tone: "from-emerald-600 to-emerald-400 text-white" },
+              ].map((a) => (
+                <Link key={a.href + a.label} href={a.href}
+                  className={cx("flex flex-col items-start gap-1.5 rounded-2xl bg-gradient-to-br p-3 text-[11.5px] font-extrabold shadow-card transition hover:-translate-y-0.5 hover:shadow-pop", a.tone)}>
+                  <Icon name={a.icon} size={18} />
+                  {a.label}
+                </Link>
+              ))}
+            </div>
+            <div className="mt-3 rounded-2xl border border-ink-100 p-3 dark:border-white/10">
+              <p className="text-[11px] font-extrabold text-ink-500 dark:text-ink-300">{t("kpi.avgBasket")}</p>
+              <p className="tnum text-lg font-extrabold text-ink-900 dark:text-white">{money(k.avgBasket)}</p>
+              <Progress className="mt-2" value={Math.min(100, (k.avgBasket / Math.max(1, k.revenue)) * 100 * k.invoices)} tone="teal" />
+              <p className="mt-1.5 text-[10.5px] font-bold text-ink-400">{t("rep.customersServed")}: {num(k.customersServed, 0)} · {t("kpi.invoices")}: {num(k.invoices, 0)}</p>
+            </div>
+          </SectionCard>
+        </div>
+
+        {/* trend + donut */}
+        <div className="mt-3 grid gap-3 lg:grid-cols-3">
+          <SectionCard className="lg:col-span-2" icon="chart" title={t("dash.trend")} sub={`${t("rep.range")}: ${t(`rep.${period === "today" ? "today" : period}`)}`}
+            action={
+              <div className="flex rounded-lg border border-ink-200 p-0.5 dark:border-white/10">
+                {(["daily", "monthly"] as const).map((m) => (
+                  <button key={m} onClick={() => setChartMode(m)} className={cx("rounded-md px-2 py-1 text-[10.5px] font-extrabold transition", chartMode === m ? "bg-ink-900 text-white dark:bg-white dark:text-ink-900" : "text-ink-500")}>
+                    {t(m === "daily" ? "rep.daily" : "rep.monthly")}
+                  </button>
+                ))}
+              </div>
+            }>
+            <TrendChart
+              points={series.map((p) => ({ label: p.label, values: { sales: p.sales, profit: p.profit, credit: p.credit } }))}
+              series={[
+                { key: "sales", color: "#0ea5e9", label: t("dash.sales"), fill: true },
+                { key: "profit", color: "#14b8a6", label: t("dash.profit"), fill: true },
+                { key: "credit", color: "#f59e0b", label: t("pos.credit"), dashed: true },
+              ]}
+              format={(v) => money(v)}
+            />
+            <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
+              <MiniStat label={t("rep.revenue")} value={money(k.revenue)} />
+              <MiniStat label={t("rep.cogs")} value={money(k.cogs)} />
+              <MiniStat label={t("rep.grossProfit")} value={money(k.grossProfit)} tone="mint" />
+              <MiniStat label={t("kpi.expenses")} value={money(k.expenses)} tone="rose" />
+            </div>
+          </SectionCard>
+
+          <SectionCard icon="wallet" title={t("dash.cashVsCredit")} sub={t("rep.salesByMethod")}>
+            <Donut
+              size={160}
+              center={
+                <div>
+                  <p className="text-[10px] font-extrabold text-ink-400">{t("pos.total")}</p>
+                  <p className="tnum text-sm font-extrabold text-ink-900 dark:text-white">{money(k.revenue)}</p>
+                </div>
+              }
+              segments={[
+                { label: t("pos.cash"), value: k.cashSales, color: "#14b8a6" },
+                { label: t("pos.card"), value: k.cardSales, color: "#0ea5e9" },
+                { label: t("pos.credit"), value: k.creditSales, color: "#f59e0b" },
+              ]}
+            />
+            <div className="mt-3 space-y-2 border-t border-ink-100 pt-3 dark:border-white/[0.07]">
+              <MiniRow label={t("kpi.profitMonth")} value={money(kpis(snap, rangeFor("month")).netProfit)} />
+              <MiniRow label={t("led.totalOwed")} value={money(cap.receivables)} tone="gold" />
+              <MiniRow label={t("led.totalWeOwe")} value={money(cap.payables)} tone="rose" />
+            </div>
+            <div className="mt-3">
+              <p className="mb-1 text-[10.5px] font-extrabold text-ink-400">{t("dash.trend")}</p>
+              <Sparkline values={series.map((s) => s.sales)} width={220} height={34} />
+            </div>
+          </SectionCard>
+        </div>
+
+        {/* products / alerts */}
+        <div className="mt-3 grid gap-3 lg:grid-cols-3">
+          <SectionCard icon="flame" title={t("dash.top")} sub={t("rep.best")} className="lg:col-span-2"
+            action={<Link href="/reports" className="text-[11px] font-extrabold text-brand-600 hover:underline">{t("dash.viewAll")}</Link>}>
+            {data.top.length === 0 ? <EmptyState icon="chart" title={t("dash.noData")} /> : (
+              <div className="space-y-2">
+                {data.top.map((s, i) => {
+                  const max = data.top[0].soldValue || 1;
+                  return (
+                    <div key={s.product.id} className="flex items-center gap-2.5">
+                      <span className="tnum grid size-6 shrink-0 place-items-center rounded-lg bg-ink-100 text-[11px] font-extrabold text-ink-500 dark:bg-white/10">{i + 1}</span>
+                      <span className="grid size-9 shrink-0 place-items-center rounded-xl text-lg" style={{ background: `${s.product.color}1f` }}>{s.product.emoji}</span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-[12.5px] font-extrabold text-ink-900 dark:text-white">{s.product.name}</span>
+                        <span className="tnum block text-[10.5px] font-bold text-ink-400">
+                          {num(s.soldQty, 2)} {unitSymbol(s.product.baseUnit)} · {t("kpi.sellThrough")} {pct(s.sellThrough)} · {t("rep.grossProfit")} {money(s.profit)}
+                        </span>
+                        <Progress className="mt-1" height={5} value={(s.soldValue / max) * 100} tone={i === 0 ? "mint" : "teal"} />
+                      </span>
+                      <span className="tnum shrink-0 text-[12.5px] font-extrabold text-ink-900 dark:text-white">{money(s.soldValue)}</span>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </SectionCard>
+
+          <SectionCard icon="alert" title={t("dash.lowStock")} sub={`${data.low.length} · ${t("inv.stockAlert")}`}
+            action={<Link href="/inventory" className="text-[11px] font-extrabold text-brand-600 hover:underline">{t("dash.viewAll")}</Link>}>
+            <div className="space-y-1.5">
+              {data.low.length === 0 ? <p className="py-6 text-center text-[11px] font-bold text-ink-400">{t("led.noDebt")}</p> : null}
+              {data.low.map((p) => (
+                <div key={p.id} className="flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50/60 p-2 dark:border-amber-500/20 dark:bg-amber-500/[0.07]">
+                  <span className="text-lg">{p.emoji}</span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-[12px] font-extrabold text-ink-800 dark:text-ink-100">{p.name}</span>
+                    <span className="tnum block text-[10px] font-bold text-amber-700 dark:text-amber-300">
+                      {num(p.stock, 2)} / {num(p.minStock, 0)} {unitSymbol(p.baseUnit)}
+                    </span>
+                  </span>
+                  <Badge tone="amber">{t("inv.lowStock")}</Badge>
+                </div>
+              ))}
+            </div>
+          </SectionCard>
+        </div>
+
+        <div className="mt-3 grid gap-3 lg:grid-cols-3">
+          <SectionCard icon="calendar" title={t("dash.expiry")} sub={t("inv.expiry")}>
+            <div className="space-y-1.5">
+              {data.exp.length === 0 ? <p className="py-6 text-center text-[11px] font-bold text-ink-400">{t("common.noResults")}</p> : null}
+              {data.exp.map((e) => (
+                <div key={e.product.id} className="flex items-center gap-2 rounded-xl border border-ink-100 p-2 dark:border-white/10">
+                  <span className="text-lg">{e.product.emoji}</span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-[12px] font-extrabold">{e.product.name}</span>
+                    <span className="tnum block text-[10px] font-bold text-ink-400">{date(e.product.expiryDate ?? "")}</span>
+                  </span>
+                  <Badge tone={e.daysLeft < 0 ? "rose" : e.daysLeft < 10 ? "amber" : "slate"}>
+                    {e.daysLeft < 0 ? t("inv.expired") : `${num(e.daysLeft, 0)} ${t("common.days")}`}
+                  </Badge>
+                </div>
+              ))}
+            </div>
+          </SectionCard>
+
+          <SectionCard icon="box" title={t("dash.dead")} sub={`${t("rep.worst")} · ${money(data.dead.reduce((a, d) => a + d.stockValue, 0))}`}>
+            <div className="space-y-1.5">
+              {data.dead.length === 0 ? <p className="py-6 text-center text-[11px] font-bold text-ink-400">{t("common.noResults")}</p> : null}
+              {data.dead.map((d) => (
+                <div key={d.product.id} className="flex items-center gap-2 rounded-xl bg-ink-50 p-2 dark:bg-white/[0.04]">
+                  <span className="text-lg">{d.product.emoji}</span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-[12px] font-extrabold">{d.product.name}</span>
+                    <span className="tnum block text-[10px] font-bold text-ink-400">{num(d.product.stock, 2)} {unitSymbol(d.product.baseUnit)}</span>
+                  </span>
+                  <span className="tnum text-[11.5px] font-extrabold text-rose-600">{money(d.stockValue)}</span>
+                </div>
+              ))}
+            </div>
+          </SectionCard>
+
+          <SectionCard icon="users" title={t("staff.performance")} sub={t("staff.sellThrough")}
+            action={<Link href="/staff" className="text-[11px] font-extrabold text-brand-600 hover:underline">{t("dash.viewAll")}</Link>}>
+            <div className="space-y-2">
+              {data.staff.length === 0 ? <p className="py-6 text-center text-[11px] font-bold text-ink-400">{t("dash.noData")}</p> : null}
+              {data.staff.map((s) => (
+                <div key={s.id} className="flex items-center gap-2">
+                  <span className="grid size-8 shrink-0 place-items-center rounded-xl text-base" style={{ background: `${s.color}22` }}>{s.emoji ?? "👤"}</span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-[12px] font-extrabold">{s.name}</span>
+                    <span className="tnum block text-[10px] font-bold text-ink-400">
+                      {num(s.invoices, 0)} {t("kpi.invoices")} · {t("pos.credit")} {pct(s.soldCredit / Math.max(1, s.soldCash + s.soldCard + s.soldCredit))}
+                    </span>
+                  </span>
+                  <span className="tnum text-[12px] font-extrabold text-emerald-600 dark:text-emerald-400">{money(s.soldCash + s.soldCard + s.soldCredit)}</span>
+                </div>
+              ))}
+            </div>
+          </SectionCard>
+        </div>
+
+        {/* activity + monthly bars */}
+        <div className="mt-3 grid gap-3 lg:grid-cols-3">
+          <SectionCard icon="clock" title={t("dash.recent")} sub={t("audit.title")} className="lg:col-span-2"
+            action={<Link href="/audit" className="text-[11px] font-extrabold text-brand-600 hover:underline">{t("dash.viewAll")}</Link>}>
+            <div className="divide-y divide-ink-100 dark:divide-white/[0.06]">
+              {data.recent.map((r) => (
+                <button key={r.id} onClick={() => r.kind === "sale" && setInvoiceId(r.id)}
+                  className={cx("flex w-full items-center gap-2.5 py-2 text-start transition", r.kind === "sale" && "hover:bg-brand-50/60 dark:hover:bg-white/[0.03] rounded-xl px-1 -mx-1")}>
+                  <span className={cx("grid size-8 shrink-0 place-items-center rounded-xl",
+                    r.tone === "mint" ? "bg-emerald-50 text-emerald-600 dark:bg-emerald-500/15" :
+                    r.tone === "amber" ? "bg-amber-50 text-amber-600 dark:bg-amber-500/15" : "bg-brand-50 text-brand-600 dark:bg-brand-500/15")}>
+                    <Icon name={r.icon} size={15} />
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-[12.5px] font-extrabold text-ink-900 dark:text-white">{r.title}</span>
+                    <span className="block truncate text-[10.5px] font-bold text-ink-400">{r.sub} · {date(r.at, "datetime")}</span>
+                  </span>
+                  <span className="tnum shrink-0 text-[12.5px] font-extrabold">{money(r.value)}</span>
+                  {r.kind === "sale" ? <Icon name="chevronLeft" size={14} className="shrink-0 text-ink-300 rtl:rotate-0 ltr:rotate-180" /> : null}
+                </button>
+              ))}
+            </div>
+          </SectionCard>
+
+          <SectionCard icon="chart" title={t("rep.monthly")} sub={t("rep.revenue")}>
+            <BarChart
+              items={monthlySeries(snap, 6).map((m) => ({ label: m.label, value: m.sales }))}
+              compare={monthlySeries(snap, 6).map((m) => m.purchases)}
+              compareLabel={t("nav.purchases")}
+              format={(v) => money(v)}
+              height={170}
+            />
+          </SectionCard>
+        </div>
+
+        <InvoiceSheet saleId={invoiceId} onClose={() => setInvoiceId(null)} />
+        <ZReport open={zOpen} onClose={() => setZOpen(false)} />
+
+        <p className="mt-4 text-center text-[10.5px] font-bold text-ink-400" onClick={() => notify(t("app.free"))}>
+          Tahiro POS · {t("app.specialty")} · {t("app.free")}
+        </p>
+      </PageBody>
+    </div>
+  );
+}
+
+function EqTile({ label, value, detail, sign, tone, icon, big }: { label: string; value: string; detail: string; sign: string; tone: string; icon: "wallet" | "box" | "users" | "truck" | "bank"; big?: boolean }) {
+  const tones: Record<string, string> = {
+    teal: "border-brand-200 bg-brand-50/70 text-brand-800 dark:border-brand-500/25 dark:bg-brand-500/10 dark:text-brand-200",
+    indigo: "border-indigo-200 bg-indigo-50/70 text-indigo-800 dark:border-indigo-500/25 dark:bg-indigo-500/10 dark:text-indigo-200",
+    gold: "border-amber-200 bg-amber-50/70 text-amber-800 dark:border-amber-500/25 dark:bg-amber-500/10 dark:text-amber-200",
+    rose: "border-rose-200 bg-rose-50/70 text-rose-800 dark:border-rose-500/25 dark:bg-rose-500/10 dark:text-rose-200",
+    mint: "border-emerald-300 bg-gradient-to-br from-emerald-500 to-mint-400 text-white",
+  };
+  return (
+    <div className={cx("relative flex items-center gap-2 rounded-2xl border p-2.5", tones[tone], big && "col-span-2 sm:col-span-1")}>
+      {sign ? <span className="absolute -start-2 top-1/2 hidden -translate-y-1/2 text-lg font-black text-ink-300 sm:block">{sign}</span> : null}
+      <Icon name={icon} size={18} className="shrink-0 opacity-80" />
+      <div className="min-w-0">
+        <p className="truncate text-[10px] font-extrabold tracking-wide uppercase opacity-75">{label}</p>
+        <p className={cx("tnum truncate font-extrabold", big ? "text-base sm:text-lg" : "text-[13px]")}>{value}</p>
+        <p className="truncate text-[9.5px] font-bold opacity-60">{detail}</p>
+      </div>
+    </div>
+  );
+}
+
+function MiniStat({ label, value, tone }: { label: string; value: string; tone?: "mint" | "rose" | "gold" | "teal" }) {
+  return (
+    <div className={cx("rounded-xl border p-2",
+      tone === "mint" ? "border-emerald-200 bg-emerald-50/60 dark:border-emerald-500/20 dark:bg-emerald-500/10" :
+      tone === "rose" ? "border-rose-200 bg-rose-50/60 dark:border-rose-500/20 dark:bg-rose-500/10" :
+      tone === "gold" ? "border-amber-200 bg-amber-50/60 dark:border-amber-500/20 dark:bg-amber-500/10" : "border-ink-100 bg-ink-50/60 dark:border-white/10 dark:bg-white/[0.04]")}>
+      <p className="truncate text-[10px] font-extrabold text-ink-500 dark:text-ink-300">{label}</p>
+      <p className="tnum truncate text-[14px] font-extrabold text-ink-900 dark:text-white">{value}</p>
+    </div>
+  );
+}
+
+function MiniRow({ label, value, tone }: { label: string; value: string; tone?: "gold" | "rose" | "mint" }) {
+  return (
+    <div className="flex items-center justify-between gap-2 text-[12px]">
+      <span className="font-bold text-ink-500 dark:text-ink-300">{label}</span>
+      <span className={cx("tnum font-extrabold", tone === "gold" ? "text-amber-600" : tone === "rose" ? "text-rose-600" : tone === "mint" ? "text-emerald-600" : "text-ink-900 dark:text-white")}>{value}</span>
+    </div>
+  );
+}

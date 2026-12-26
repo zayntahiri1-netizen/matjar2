@@ -1,0 +1,72 @@
+{
+  "name": "tahiro-pos-desktop",
+  "productName": "Tahiro POS",
+  "version": "1.0.0",
+  "description": "Tahiro POS · طاهيرو تاجر — Retail Operating System (desktop shell for Windows, macOS and Linux)",
+  "author": { "name": "Tahiro", "email": "hello@tahiro.app" },
+  "license": "UNLICENSED",
+  "private": true,
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "dev": "TAHIRO_URL=http://localhost:3000/ electron .",
+    "pack": "electron-builder --dir",
+    "dist": "electron-builder -mwl",
+    "dist:win": "electron-builder --win nsis portable",
+    "dist:mac": "electron-builder --mac dmg zip",
+    "dist:linux": "electron-builder --linux AppImage deb rpm",
+    "postinstall": "electron-builder install-app-deps"
+  },
+  "devDependencies": {
+    "electron": "^33.2.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "com.tahiro.pos",
+    "productName": "Tahiro POS",
+    "artifactName": "Tahiro-POS-${version}-${os}-${arch}.${ext}",
+    "asar": true,
+    "files": ["main.js", "preload.js", "package.json", "build/**/*"],
+    "directories": { "buildResources": "build", "output": "dist" },
+    "win": {
+      "target": [{ "target": "nsis", "arch": ["x64", "ia32"] }, { "target": "portable", "arch": ["x64"] }],
+      "icon": "build/icon.ico",
+      "publisherName": "Tahiro",
+      "requestedExecutionLevel": "asInvoker"
+    },
+    "portable": { "artifactName": "Tahiro-POS-Portable-${version}.${ext}" },
+    "nsis": {
+      "artifactName": "Tahiro-POS-Setup-${version}.${ext}",
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Tahiro POS",
+      "installerLanguages": ["ar_SA", "en_US", "fr_FR", "es_ES", "pt_BR", "tr_TR"],
+      "language": "1033"
+    },
+    "mac": {
+      "target": [{ "target": "dmg", "arch": ["x64", "arm64"] }, { "target": "zip", "arch": ["x64", "arm64"] }],
+      "icon": "build/icon.icns",
+      "category": "public.app-category.business",
+      "darkModeSupport": true,
+      "minimumSystemVersion": "10.15"
+    },
+    "linux": {
+      "target": ["AppImage", "deb", "rpm"],
+      "icon": "build/icon.png",
+      "category": "Office",
+      "maintainer": "Tahiro <hello@tahiro.app>",
+      "synopsis": "Retail Operating System — POS, inventory, debts, capital & reports",
+      "desktop": {
+        "Name": "Tahiro POS",
+        "Name[ar]": "طاهيرو تاجر",
+        "Comment": "نقاط بيع، مخزون، ديون، سيولة وتقارير — يعمل بدون إنترنت",
+        "Categories": "Office;Finance;",
+        "StartupWMClass": "tahiro-pos"
+      }
+    },
+    "publish": null
+  }
+}

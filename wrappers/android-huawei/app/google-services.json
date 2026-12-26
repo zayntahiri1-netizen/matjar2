@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "36320003091",
+    "project_id": "matjar1-a6721",
+    "storage_bucket": "matjar1-a6721.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:36320003091:android:b5671175449bc2a513ebe6",
+        "android_client_info": {
+          "package_name": "com.matjar1.app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAMmRhXlBXqZYL8-oO76hw83Zuo-EUgzMI"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

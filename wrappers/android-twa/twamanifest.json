@@ -1,0 +1,51 @@
+{
+  "packageId": "com.tahiro.pos",
+  "host": "pos.tahiro.app",
+  "name": "Tahiro POS · طاهيرو تاجر",
+  "launcherName": "Tahiro",
+  "display": "standalone",
+  "orientation": "any",
+  "themeColor": "#0e7490",
+  "themeColorDark": "#060f1d",
+  "navigationColor": "#060f1d",
+  "navigationColorDark": "#060f1d",
+  "navigationDividerColor": "#060f1d",
+  "navigationDividerColorDark": "#060f1d",
+  "backgroundColor": "#060f1d",
+  "enableNotifications": true,
+  "startUrl": "/",
+  "iconUrl": "https://pos.tahiro.app/icons/icon-512.png",
+  "maskableIconUrl": "https://pos.tahiro.app/icons/maskable-512.png",
+  "monochromeIconUrl": "https://pos.tahiro.app/icons/monochrome-512.png",
+  "shortcuts": [
+    { "name": "بيع · Sell", "short_name": "بيع", "url": "https://pos.tahiro.app/pos", "chosen_platform": "android" },
+    { "name": "استدعاء بالرمز", "short_name": "رمز", "url": "https://pos.tahiro.app/recall", "chosen_platform": "android" },
+    { "name": "الثمن الحرّ", "short_name": "ثمن حرّ", "url": "https://pos.tahiro.app/pos?free=1", "chosen_platform": "android" },
+    { "name": "الديون", "short_name": "الديون", "url": "https://pos.tahiro.app/ledger", "chosen_platform": "android" },
+    { "name": "التقارير", "short_name": "التقارير", "url": "https://pos.tahiro.app/reports", "chosen_platform": "android" }
+  ],
+  "webManifestUrl": "https://pos.tahiro.app/manifest.webmanifest",
+  "fallbackType": "customtabs",
+  "features": {
+    "locationDelegation": { "enabled": true },
+    "playBilling": { "enabled": false }
+  },
+  "alphaDependencies": { "enabled": false },
+  "enableSiteSettingsShortcut": true,
+  "isChromeOSOnly": false,
+  "isMetaQuest": false,
+  "fullScopeUrl": "https://pos.tahiro.app/",
+  "minSdkVersion": 21,
+  "orientation": "any",
+  "fingerprints": [],
+  "additionalTrustedOrigins": [],
+  "retainedBundles": [],
+  "appVersionName": "1.0.0",
+  "appVersionCode": 1,
+  "signingKey": {
+    "path": "./android.keystore",
+    "alias": "tahiro"
+  },
+  "extensions": [],
+  "dependencies": []
+}

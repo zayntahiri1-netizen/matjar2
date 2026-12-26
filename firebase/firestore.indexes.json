@@ -1,0 +1,7 @@
+{
+  "indexes": [],
+  "fieldOverrides": [
+    { "collectionGroup": "storefront", "fieldPath": "items", "indexes": [] },
+    { "collectionGroup": "storefront", "fieldPath": "categories", "indexes": [] }
+  ]
+}
