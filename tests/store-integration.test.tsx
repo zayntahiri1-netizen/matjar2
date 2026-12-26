@@ -60,6 +60,7 @@ test("the app's own sale, payment and void go through the cloud correctly", asyn
     ready: true, user: { uid: "owner", email: "owner@example.com", verified: true },
     signIn: async () => undefined, signUp: async () => undefined, resetPassword: async () => undefined, signOut: async () => undefined,
     resendConfirmation: async () => undefined, refresh: async () => true,
+    inspectEmailCode: async () => ({ operation: "VERIFY_EMAIL", email: null }), applyEmailCode: async () => undefined, setNewPassword: async () => undefined,
   };
   let api: StoreApi | null = null;
   const Probe = () => { api = useStore(); return null; };
@@ -127,6 +128,7 @@ test("an account whose e-mail is not confirmed never opens the cloud data", asyn
     ready: true, user: { uid: "owner", email: "owner@example.com", verified },
     signIn: async () => undefined, signUp: async () => undefined, resetPassword: async () => undefined, signOut: async () => undefined,
     resendConfirmation: async () => undefined, refresh: async () => verified,
+    inspectEmailCode: async () => ({ operation: "VERIFY_EMAIL", email: null }), applyEmailCode: async () => undefined, setNewPassword: async () => undefined,
   });
   let api: StoreApi | null = null;
   const Probe = () => { api = useStore(); return null; };

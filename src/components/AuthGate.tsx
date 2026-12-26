@@ -6,23 +6,45 @@
  * (/store) stays open to everyone.
  */
 import { usePathname } from "next/navigation";
-import React, { useEffect, useState } from "react";
-import { authErrorKey, useAuth } from "@/lib/auth";
+import React, { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { authErrorKey, parseEmailAction, useAuth, type EmailAction } from "@/lib/auth";
 import { useI18n } from "@/lib/i18n";
 import { LANGS } from "@/lib/i18n/dict";
 import { useStore } from "@/lib/store";
 import { Logo } from "./Logo";
 import { Button, Field, Icon, cx } from "./ui";
 
+const noSubscribe = () => () => {};
+
 export function AuthGate({ children }: { children: React.ReactNode }) {
   const path = usePathname();
   const auth = useAuth();
   const store = useStore();
+  // a link from one of Firebase's e-mails opens the app with ?mode=…&oobCode=… (read after hydration)
+  const search = useSyncExternalStore(noSubscribe, () => window.location.search, () => "");
+  const action = useMemo(() => parseEmailAction(search), [search]);
+  const [actionDone, setActionDone] = useState(false);
+  // …or the owner pastes the link (when Firebase's own page for it shows an error)
+  const [pasted, setPasted] = useState<EmailAction | null>(null);
+  const current = pasted ?? (actionDone ? null : action);
 
   if (path === "/store" || path === "/store/") return <>{children}</>;
+  if (current) {
+    return (
+      <EmailActionScreen
+        key={current.oobCode}
+        action={current}
+        onDone={() => {
+          if (action) window.history.replaceState(null, "", window.location.pathname);
+          setPasted(null);
+          setActionDone(true);
+        }}
+      />
+    );
+  }
   if (!auth.ready) return <GateLoading />;
-  if (!auth.user) return <LoginScreen />;
-  if (!auth.user.verified) return <VerifyScreen />;
+  if (!auth.user) return <LoginScreen onLink={setPasted} />;
+  if (!auth.user.verified) return <VerifyScreen onLink={setPasted} />;
   if (store.access === "denied") return <DeniedScreen />;
   if (store.setup === "choose") return <SetupScreen />;
   return <>{children}</>;
@@ -84,7 +106,7 @@ function GateInput({ className, ...rest }: React.InputHTMLAttributes<HTMLInputEl
 
 /* ─────────────────────────── sign in / create owner ─────────────────────────── */
 
-function LoginScreen() {
+function LoginScreen({ onLink }: { onLink: (a: EmailAction) => void }) {
   const { t } = useI18n();
   const auth = useAuth();
   const [mode, setMode] = useState<"in" | "up">("in");
@@ -144,6 +166,7 @@ function LoginScreen() {
         </Field>
         {error ? <p role="alert" className="rounded-xl bg-rose-500/15 p-2.5 text-[12px] font-extrabold text-rose-200">{error}</p> : null}
         {info ? <p className="rounded-xl bg-emerald-500/15 p-2.5 text-[12px] font-extrabold text-emerald-200">{info}</p> : null}
+        {info ? <PasteLink hint={t("link.resetPaste")} onLink={onLink} /> : null}
         <Button type="submit" size="lg" block loading={busy} icon={mode === "in" ? "lock" : "user"}>
           {mode === "in" ? t("auth.signIn") : t("auth.signUp")}
         </Button>
@@ -162,7 +185,7 @@ function LoginScreen() {
 
 /* ─────────────────────────── confirm the owner's e-mail ─────────────────────────── */
 
-function VerifyScreen() {
+function VerifyScreen({ onLink }: { onLink: (a: EmailAction) => void }) {
   const { t } = useI18n();
   const auth = useAuth();
   const [busy, setBusy] = useState<"check" | "send" | "out" | null>(null);
@@ -230,6 +253,141 @@ function VerifyScreen() {
             {t("auth.signOut")}
           </button>
         </div>
+        <PasteLink hint={t("link.paste")} onLink={onLink} />
+      </div>
+    </GateFrame>
+  );
+}
+
+/* ─────────────────────────── a link from one of Firebase's e-mails ─────────────────────────── */
+
+/** Takes the link the owner copied (from the e-mail or from Firebase's error page) and opens it in the app. */
+function PasteLink({ hint, onLink }: { hint: string; onLink: (a: EmailAction) => void }) {
+  const { t } = useI18n();
+  const [text, setText] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const use = (e: React.FormEvent) => {
+    e.preventDefault();
+    const a = parseEmailAction(text);
+    if (!a) { setError(t("link.bad")); return; }
+    onLink(a);
+  };
+  return (
+    <form onSubmit={use} className="space-y-2 border-t border-white/10 pt-3.5">
+      <p className="text-[11.5px] leading-relaxed font-bold text-ink-300">{hint}</p>
+      <Field label={<span className="text-ink-200">{t("link.label")}</span>}>
+        <GateInput dir="ltr" inputMode="url" autoComplete="off" autoCapitalize="off" spellCheck={false} value={text}
+          onChange={(e) => { setText(e.target.value); setError(null); }} placeholder="https://…/__/auth/action?mode=…" />
+      </Field>
+      {error ? <p role="alert" className="rounded-xl bg-rose-500/15 p-2.5 text-[12px] font-extrabold text-rose-200">{error}</p> : null}
+      <Button type="submit" size="md" block variant="outline" icon="check" disabled={!text.trim()}>{t("link.use")}</Button>
+    </form>
+  );
+}
+
+type ActionState =
+  | { step: "checking" }
+  | { step: "verified" }
+  | { step: "recovered" }
+  | { step: "reset"; email: string | null }
+  | { step: "resetDone" }
+  | { step: "bad"; message: string };
+
+/** Confirms the e-mail, sets a new password or undoes an e-mail change, without Firebase's own page. */
+function EmailActionScreen({ action, onDone }: { action: EmailAction; onDone: () => void }) {
+  const { t } = useI18n();
+  const auth = useAuth();
+  const [state, setState] = useState<ActionState>({ step: "checking" });
+  const [password, setPassword] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const { inspectEmailCode, applyEmailCode } = auth;
+
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      try {
+        const info = await inspectEmailCode(action.oobCode);
+        let next: ActionState;
+        if (info.operation === "VERIFY_EMAIL" || info.operation === "VERIFY_AND_CHANGE_EMAIL") {
+          await applyEmailCode(action.oobCode);
+          next = { step: "verified" };
+        } else if (info.operation === "RECOVER_EMAIL") {
+          await applyEmailCode(action.oobCode);
+          next = { step: "recovered" };
+        } else if (info.operation === "PASSWORD_RESET") {
+          next = { step: "reset", email: info.email };
+        } else {
+          next = { step: "bad", message: t("action.other") };
+        }
+        if (alive) setState(next);
+      } catch (err) {
+        if (alive) setState({ step: "bad", message: t(authErrorKey(err)) });
+      }
+    })();
+    return () => { alive = false; };
+  }, [action.oobCode, inspectEmailCode, applyEmailCode, t]);
+
+  const save = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      await auth.setNewPassword(action.oobCode, password);
+      setState({ step: "resetDone" });
+    } catch (err) {
+      setError(t(authErrorKey(err)));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (state.step === "checking") {
+    return (
+      <GateFrame>
+        <div className="flex items-center gap-3">
+          <span className="anim-spin inline-block size-5 shrink-0 rounded-full border-2 border-mint-400 border-t-transparent" />
+          <p className="text-[13px] font-extrabold">{t("action.checking")}</p>
+        </div>
+      </GateFrame>
+    );
+  }
+
+  if (state.step === "reset") {
+    return (
+      <GateFrame>
+        <form onSubmit={save} className="space-y-3.5">
+          <h1 className="text-lg font-extrabold">{t("action.resetTitle")}</h1>
+          {state.email ? (
+            <p dir="ltr" className="rounded-xl bg-ink-950/60 px-3 py-2 text-center text-[13px] font-extrabold text-ink-100">{state.email}</p>
+          ) : null}
+          <Field label={<span className="text-ink-200">{t("auth.password")}</span>} hint={t("auth.pwHint")}>
+            <GateInput type="password" dir="ltr" autoComplete="new-password" required minLength={6} value={password}
+              onChange={(e) => setPassword(e.target.value)} />
+          </Field>
+          {error ? <p role="alert" className="rounded-xl bg-rose-500/15 p-2.5 text-[12px] font-extrabold text-rose-200">{error}</p> : null}
+          <Button type="submit" size="lg" block loading={busy} icon="lock">{t("action.resetSave")}</Button>
+        </form>
+      </GateFrame>
+    );
+  }
+
+  const ok = state.step !== "bad";
+  const title = state.step === "verified" ? t("action.verified")
+    : state.step === "recovered" ? t("action.recovered")
+    : state.step === "resetDone" ? t("action.resetDone")
+    : state.message;
+  return (
+    <GateFrame>
+      <div className="space-y-3.5">
+        <span className={cx("grid size-11 place-items-center rounded-2xl", ok ? "bg-mint-500/15 text-mint-300" : "bg-rose-500/15 text-rose-300")}>
+          <Icon name={ok ? "check" : "shield"} size={20} />
+        </span>
+        <h1 className="text-lg font-extrabold">{title}</h1>
+        {state.step === "verified" ? <p className="text-[12px] leading-relaxed font-bold text-ink-300">{t("action.verifiedSub")}</p> : null}
+        <Button size="lg" block icon={state.step === "resetDone" ? "lock" : "check"} onClick={onDone}>
+          {state.step === "resetDone" ? t("auth.signIn") : t("action.continue")}
+        </Button>
       </div>
     </GateFrame>
   );

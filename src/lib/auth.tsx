@@ -8,8 +8,8 @@
  */
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import {
-  createUserWithEmailAndPassword, onAuthStateChanged, sendEmailVerification, sendPasswordResetEmail,
-  signInWithEmailAndPassword, signOut as fbSignOut, type User,
+  applyActionCode, checkActionCode, confirmPasswordReset, createUserWithEmailAndPassword, onAuthStateChanged,
+  sendEmailVerification, sendPasswordResetEmail, signInWithEmailAndPassword, signOut as fbSignOut, type User,
 } from "firebase/auth";
 import { ADMIN_URL, fb } from "@/lib/firebase";
 import { useI18n } from "@/lib/i18n";
@@ -36,6 +36,42 @@ async function sendConfirmation(u: User) {
   }
 }
 
+/**
+ * A link from one of Firebase's e-mails (confirm the address, new password, undo an e-mail change).
+ * The app finishes these links itself: Firebase's own page for them (…firebaseapp.com/__/auth/action)
+ * can fail for a project ("The selected page mode is invalid"), and the link only needs its oobCode.
+ */
+export type EmailAction = { mode: string; oobCode: string };
+
+const decodeOnce = (s: string) => {
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    return s;
+  }
+};
+
+/**
+ * Finds the code in whatever the owner pastes or opens: the link itself, the address of Firebase's error
+ * page, the link as HTML (&amp;), or the link wrapped by a mail app (google.com/url?q=…).
+ */
+export function parseEmailAction(text: string): EmailAction | null {
+  let s = (text || "").trim().replace(/&amp;/gi, "&");
+  for (let i = 0; i < 4 && s; i++) {
+    const code = /[?&#]oobCode=([A-Za-z0-9_-]+)/.exec(s);
+    if (code) {
+      const mode = /[?&#]mode=([A-Za-z]+)/.exec(s);
+      return { mode: mode ? mode[1] : "", oobCode: code[1] };
+    }
+    const next = decodeOnce(s).replace(/&amp;/gi, "&");
+    if (next === s) break;
+    s = next;
+  }
+  return null;
+}
+
+export type EmailActionInfo = { operation: string; email: string | null };
+
 export type AuthApi = {
   ready: boolean;
   user: AuthUser | null;
@@ -46,6 +82,12 @@ export type AuthApi = {
   resendConfirmation: () => Promise<void>;
   /** Re-reads the account after the link was tapped; true once the e-mail is confirmed. */
   refresh: () => Promise<boolean>;
+  /** What an e-mail link does (VERIFY_EMAIL, PASSWORD_RESET, RECOVER_EMAIL…) and for which address. */
+  inspectEmailCode: (oobCode: string) => Promise<EmailActionInfo>;
+  /** Confirms the e-mail (or undoes an e-mail change) and refreshes the signed-in account. */
+  applyEmailCode: (oobCode: string) => Promise<void>;
+  /** Sets the new password of a password-reset link. */
+  setNewPassword: (oobCode: string, password: string) => Promise<void>;
   signOut: () => Promise<void>;
 };
 
@@ -95,13 +137,31 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setUser(asUser(u));
     return u.emailVerified;
   }, []);
+  const inspectEmailCode = useCallback(async (oobCode: string) => {
+    const info = await checkActionCode(fb().auth, oobCode);
+    return { operation: info.operation, email: info.data.email ?? null };
+  }, []);
+  const applyEmailCode = useCallback(async (oobCode: string) => {
+    const { auth } = fb();
+    await applyActionCode(auth, oobCode);
+    await auth.authStateReady(); // the account may still be loading when the app opens on the link
+    const u = auth.currentUser;
+    if (u) {
+      await u.reload();
+      if (u.emailVerified) await u.getIdToken(true); // the rules read email_verified from the token
+      setUser(asUser(u));
+    }
+  }, []);
+  const setNewPassword = useCallback(async (oobCode: string, password: string) => {
+    await confirmPasswordReset(fb().auth, oobCode, password);
+  }, []);
   const signOut = useCallback(async () => {
     await fbSignOut(fb().auth);
   }, []);
 
   const value = useMemo<AuthApi>(
-    () => ({ ready, user, signIn, signUp, resetPassword, resendConfirmation, refresh, signOut }),
-    [ready, user, signIn, signUp, resetPassword, resendConfirmation, refresh, signOut],
+    () => ({ ready, user, signIn, signUp, resetPassword, resendConfirmation, refresh, inspectEmailCode, applyEmailCode, setNewPassword, signOut }),
+    [ready, user, signIn, signUp, resetPassword, resendConfirmation, refresh, inspectEmailCode, applyEmailCode, setNewPassword, signOut],
   );
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
@@ -135,6 +195,9 @@ export function authErrorKey(e: unknown): string {
     case "auth/operation-not-allowed":
     case "auth/admin-restricted-operation":
       return "auth.err.disabled";
+    case "auth/expired-action-code":
+    case "auth/invalid-action-code":
+      return "auth.err.link";
     default:
       return "auth.err.generic";
   }

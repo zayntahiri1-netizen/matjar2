@@ -9,7 +9,7 @@
     "start": "npx serve out",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
-    "test": "tsx --tsconfig tsconfig.json --test tests/sync-engine.test.ts tests/store-integration.test.tsx tests/storefront.test.ts"
+    "test": "tsx --tsconfig tsconfig.json --test tests/sync-engine.test.ts tests/store-integration.test.tsx tests/storefront.test.ts tests/email-action.test.ts"
   },
   "dependencies": {
     "@types/jsbarcode": "^3.11.4",
