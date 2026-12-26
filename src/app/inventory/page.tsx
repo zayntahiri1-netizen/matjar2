@@ -409,6 +409,17 @@ function ProductEditor({ product, onClose }: { product: Product | null; onClose:
 
           <p className="mt-3 mb-2 text-xs font-extrabold text-ink-700 dark:text-ink-100">{t("inv.conversions")}</p>
           <div className="space-y-1.5">
+            {f.conversions.length ? (
+              // what each box of a pack row is: the 5 kg box of dates at its own 145
+              <div aria-hidden className="flex items-center gap-2 text-[10px] font-extrabold text-ink-400">
+                <span className="invisible text-[11px]">1</span>
+                <span className="w-36">{t("inv.convUnit")}</span>
+                <span className="invisible text-[11px]">=</span>
+                <span className="w-24">{t("inv.convHolds", { u: unitSymbol(f.baseUnit) })}</span>
+                <span className="invisible text-[11px]">{unitSymbol(f.baseUnit)}</span>
+                <span className="w-24">{t("inv.convPrice")}</span>
+              </div>
+            ) : null}
             {f.conversions.map((c, i) => (
               <div key={i} className="flex items-center gap-2">
                 <span className="text-[11px] font-extrabold text-ink-500">1</span>

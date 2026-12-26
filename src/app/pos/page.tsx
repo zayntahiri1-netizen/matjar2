@@ -3,11 +3,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useI18n } from "@/lib/i18n";
 import { useStore } from "@/lib/store";
-import { MARGIN_PRESETS, amountLine, cartTotals, costFromMargin, factorFor, freeLine, isAdHoc, isMeasured, lineFrom, lineTotal, priceFor, profitOf, qtyForAmount, quickCash, stockIn, unitOptions } from "@/lib/cart";
+import { MARGIN_PRESETS, amountLine, cartTotals, costFromMargin, factorFor, freeLine, isAdHoc, isMeasured, lineFrom, lineTotal, needsSellChoice, priceFor, profitOf, qtyForAmount, quickCash, sellOptions, stockIn, unitOptions, type SellOption } from "@/lib/cart";
 import { decimalInput, round2, round3 } from "@/lib/money";
 import type { CartLine, Product, Sale, SaleItem, SaleTab } from "@/lib/types";
 import Link from "next/link";
-import { FAMILIES, UNITS, unitSymbol } from "@/lib/units";
+import { FAMILIES, UNITS, unitDef, unitSymbol } from "@/lib/units";
 import { Badge, Button, Card, EmptyState, Field, Icon, IconButton, Input, Keypad, Modal, SearchInput, Segmented, Select, Sheet, cx } from "@/components/ui";
 import type { IconName } from "@/components/Icon";
 import { nativePrint, nativeScan, nativeShare, useBarcodeScanner } from "@/lib/native";
@@ -31,6 +31,8 @@ export default function POSPage() {
   const [split, setSplit] = useState({ cash: "", card: "", credit: "" });
   const [editLine, setEditLine] = useState<CartLine | null>(null);
   const [variantFor, setVariantFor] = useState<Product | null>(null);
+  // a product sold several ways (5 kg box at 145, by the kg at 45, or "10 dirhams of it"): ask how
+  const [chooseFor, setChooseFor] = useState<{ p: Product; variant: string | null } | null>(null);
   const [scanOpen, setScanOpen] = useState(false);
   const [done, setDone] = useState<{ sale: Sale; items: SaleItem[]; change: number; toDebt: number } | null>(null);
   const [pinGate, setPinGate] = useState(false);
@@ -110,6 +112,27 @@ export default function POSPage() {
     [addLine, tab, device],
   );
 
+  /** A line made by the "how is it sold" window (a box, a weight, or an amount). */
+  const addSold = useCallback(
+    (line: CartLine) => {
+      if (!tab) return;
+      addLine(tab.id, line);
+      setChooseFor(null);
+      if (device === "phone") setCartOpen(true);
+    },
+    [addLine, tab, device],
+  );
+
+  /** Tapping or scanning a product: its size/colour first, then how it is sold when there is a choice. */
+  const pick = useCallback(
+    (p: Product, variant?: string | null) => {
+      if (variant === undefined && p.variants.length) { setVariantFor(p); return; }
+      if (needsSellChoice(p)) { setChooseFor({ p, variant: variant ?? null }); return; }
+      add(p, undefined, variant ?? null);
+    },
+    [add],
+  );
+
   /**
    * `received` = cash handed over (more than the invoice: change, or — for a customer, when chosen —
    * a payment on his old debt), `card` = card / transfer.
@@ -182,15 +205,14 @@ export default function POSPage() {
         if (!s2) return;
         const found = s2.products.find((p) => p.barcode === code || p.code === code || p.sku === code);
         if (found) {
-          if (found.variants.length) setVariantFor(found);
-          else add(found);
+          pick(found);
           notify(`${found.emoji} ${found.name}`);
         } else {
           setQuery(code);
           notify(t("pos.noResults"), "warn");
         }
       },
-      [add, notify, t],
+      [pick, notify, t],
     ),
   );
 
@@ -360,13 +382,13 @@ export default function POSPage() {
             ) : view === "grid" || (typeof window !== "undefined" && window.innerWidth < 1024) ? (
               <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6">
                 {products.map((p) => (
-                  <ProductTile key={p.id} p={p} onAdd={() => (p.variants.length ? setVariantFor(p) : add(p))} money={money} num={qtyNum} lowStock={p.stock <= p.minStock && p.minStock > 0} />
+                  <ProductTile key={p.id} p={p} onAdd={() => pick(p)} money={money} num={qtyNum} lowStock={p.stock <= p.minStock && p.minStock > 0} />
                 ))}
               </div>
             ) : (
               <Card className="divide-y divide-ink-100 dark:divide-white/[0.06]">
                 {products.map((p) => (
-                  <button key={p.id} onClick={() => (p.variants.length ? setVariantFor(p) : add(p))} className="flex w-full items-center gap-3 px-3 py-2.5 text-start transition hover:bg-brand-50/60 dark:hover:bg-white/[0.04]">
+                  <button key={p.id} onClick={() => pick(p)} className="flex w-full items-center gap-3 px-3 py-2.5 text-start transition hover:bg-brand-50/60 dark:hover:bg-white/[0.04]">
                     <span className="grid size-10 shrink-0 place-items-center rounded-xl text-xl" style={{ background: `${p.color}1f` }}>{p.emoji}</span>
                     <span className="min-w-0 flex-1">
                       <span className="block truncate text-[13px] font-extrabold text-ink-900 dark:text-white">{p.name}</span>
@@ -453,7 +475,7 @@ export default function POSPage() {
       <Modal open={Boolean(variantFor)} onClose={() => setVariantFor(null)} title={variantFor?.name ?? ""} sub={t("pos.variant")} size="sm" icon="tag">
         <div className="grid grid-cols-2 gap-2">
           {(variantFor?.variants ?? []).map((v, i) => (
-            <button key={i} onClick={() => { add(variantFor!, undefined, `${v.size ?? ""} ${v.color ?? ""}`.trim()); setVariantFor(null); }}
+            <button key={i} onClick={() => { const p = variantFor!; setVariantFor(null); pick(p, `${v.size ?? ""} ${v.color ?? ""}`.trim()); }}
               className="rounded-2xl border border-ink-200 p-3 text-start transition hover:border-brand-500 hover:bg-brand-50 dark:border-white/10 dark:hover:bg-white/5">
               <p className="text-[13px] font-extrabold text-ink-900 dark:text-white">{v.size ?? "—"} · {v.color ?? "—"}</p>
               <p className="tnum mt-1 text-xs font-bold text-brand-700 dark:text-brand-300">{money(priceFor(variantFor!, variantFor!.baseUnit))}</p>
@@ -462,10 +484,16 @@ export default function POSPage() {
         </div>
       </Modal>
 
+      {/* ── how is it sold: a pack, by weight, or an amount ─────── */}
+      {chooseFor ? (
+        <SellChooser key={`${chooseFor.p.id}-${chooseFor.variant ?? ""}`} p={chooseFor.p} variant={chooseFor.variant}
+          money={money} qtyNum={qtyNum} unitName={unitName} t={t} onAdd={addSold} onClose={() => setChooseFor(null)} />
+      ) : null}
+
       {/* ── barcode scanner ──────────────────────────────────── */}
       <Scanner open={scanOpen} onClose={() => setScanOpen(false)} onCode={(code) => {
         const p = snap.products.find((x) => x.barcode === code);
-        if (p) { add(p); setScanOpen(false); notify(`${p.emoji} ${p.name}`); }
+        if (p) { setScanOpen(false); pick(p); notify(`${p.emoji} ${p.name}`); }
         else { setQuery(code); setScanOpen(false); notify(t("pos.noResults"), "warn"); }
       }} t={t} />
 
@@ -605,8 +633,8 @@ function CartPanel({ tab, totals, t, money, num, customers, canDiscount, seeCost
                     <span className="truncate text-[12.5px] font-extrabold text-ink-900 dark:text-white">{l.name || t("free.defaultName")}</span>
                     {isAdHoc(l.productId) ? <Badge tone="amber">{t("free.badge")}</Badge> : null}
                   </span>
-                  <span className="tnum block truncate text-[10.5px] font-bold text-ink-400">
-                    {l.amount ? `${t("sell.byAmount")} ${money(l.amount)} · ` : ""}
+                  <span className="tnum block text-[10.5px] font-bold leading-snug text-ink-400">
+                    {l.amount ? `${t("sell.byAmount")} · ` : ""}
                     {Math.abs(l.price * 100 - Math.round(l.price * 100)) > 1e-9 ? num(l.price, 4) : money(l.price)} / {unitSymbol(l.unit)}
                     {l.variant ? ` · ${l.variant}` : ""}
                     {l.discount > 0 ? ` · −${money(l.discount)}` : ""}
@@ -715,6 +743,130 @@ function CustomerList({ customers, money, t, selected, onPick }: {
         );
       })}
     </div>
+  );
+}
+
+/** Quick weights / quantities for a unit: kilos, litres and metres in parts, grams by the hundred. */
+function quickQty(unit: string): number[] {
+  const u = unitDef(unit);
+  if (u.family === "count") return [1, 2, 3, 5, 10];
+  if (u.factor >= 100) return [0.25, 0.5, 1, 2, 5];
+  if (u.factor >= 10) return [5, 10, 25, 50];
+  return [50, 100, 250, 500];
+}
+
+/**
+ * "How is it sold?" — the window a product sold several ways opens with: each pack at its own
+ * price (added at once), the base unit by weight or quantity, or the amount the customer asks for,
+ * from the base price. The line it adds is the one the cart and the invoice use, so the money is
+ * the same everywhere: 1 box = 145.00, 2.5 kg × 45 = 112.50, "10 dirhams" = 10.00 for 0.222 kg.
+ */
+function SellChooser({ p, variant, money, qtyNum, unitName, t, onAdd, onClose }: {
+  p: Product; variant: string | null; money: (v: number) => string; qtyNum: (v: number) => string;
+  unitName: (u: string) => string; t: (k: string, v?: Record<string, string | number>) => string;
+  onAdd: (line: CartLine) => void; onClose: () => void;
+}) {
+  const options = useMemo(() => sellOptions(p), [p]);
+  const [step, setStep] = useState<SellOption | null>(null);
+  const [val, setVal] = useState("");
+  const base = unitSymbol(p.baseUnit);
+  const baseName = unitName(p.baseUnit);
+  const weight = unitDef(p.baseUnit).family === "weight";
+
+  const choose = (o: SellOption) => {
+    if (o.kind === "unit" && !o.ask) { onAdd(lineFrom(p, { unit: o.unit, qty: 1, variant })); return; }
+    setStep(o);
+    setVal(o.kind === "unit" ? "1" : "");
+  };
+
+  const isAmount = step?.kind === "amount";
+  const v = Number(val || 0);
+  const qty = !step ? 0 : isAmount ? qtyForAmount(v, step.price) : round3(v);
+  const total = !step ? 0 : isAmount ? round2(v) : lineTotal({ displayQty: qty, price: step.price, amount: null, discount: 0 });
+  const baseQty = !step ? 0 : round3(qty * (step.kind === "unit" ? step.factor : 1));
+  const ok = Boolean(step) && v > 0 && qty > 0;
+  const submit = () => {
+    if (!step || !ok) return;
+    const line = step.kind === "amount" ? amountLine(p, v, { unit: step.unit, variant }) : lineFrom(p, { unit: step.unit, qty, variant });
+    if (line) onAdd(line);
+  };
+
+  const title = (o: SellOption) =>
+    o.kind === "amount" ? t("sell.manual", { u: baseName })
+      : o.unit === p.baseUnit ? t("sell.perUnit", { u: unitName(o.unit) })
+        : unitName(o.unit);
+  const detail = (o: SellOption) =>
+    o.kind === "amount" ? t("sell.manualHint", { a: money(10), q: qtyNum(qtyForAmount(10, o.price)), u: base })
+      : o.unit !== p.baseUnit ? (o.factor >= 1 ? t("sell.packOf", { n: qtyNum(o.factor), u: base }) : `= ${qtyNum(o.factor)} ${base}`)
+        : o.ask ? (weight ? t("sell.typeWeight") : t("sell.typeQty")) : "";
+
+  return (
+    <Modal open onClose={onClose} size="sm" icon={step ? (isAmount ? "cash" : "scale") : "layers"} title={p.name}
+      sub={`${variant ? `${variant} · ` : ""}${step ? title(step) : t("sell.how")}`}
+      footer={step ? <Button size="lg" block icon="plus" disabled={!ok} onClick={submit}>{t("sell.add", { x: money(total) })}</Button> : undefined}>
+      {!step ? (
+        <div className="space-y-2">
+          {options.map((o, i) => (
+            <button key={i} onClick={() => choose(o)}
+              className="flex w-full items-center gap-3 rounded-2xl border border-ink-200 p-3 text-start transition hover:border-brand-500 hover:bg-brand-50 dark:border-white/10 dark:hover:bg-white/5">
+              <span className="grid size-11 shrink-0 place-items-center rounded-xl bg-brand-50 text-brand-700 dark:bg-brand-500/15 dark:text-brand-300">
+                <Icon name={o.kind === "amount" ? "cash" : o.ask ? "scale" : "box"} size={20} />
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block text-[14px] font-extrabold text-ink-900 dark:text-white">{title(o)}</span>
+                {detail(o) ? <span className="tnum block text-[11.5px] font-bold text-ink-500 dark:text-ink-300">{detail(o)}</span> : null}
+              </span>
+              {o.kind === "unit" ? (
+                <span className="tnum amount shrink-0 text-end text-[15px] font-extrabold leading-tight text-brand-700 dark:text-brand-300">
+                  {money(o.price)}{o.ask ? <span className="block text-[10.5px] font-bold text-ink-400">/ {unitSymbol(o.unit)}</span> : null}
+                </span>
+              ) : <Icon name="chevronLeft" size={18} className="shrink-0 text-ink-400 ltr:rotate-180" />}
+            </button>
+          ))}
+        </div>
+      ) : (
+        <div className="space-y-3">
+          <div className="flex items-center justify-between gap-2 rounded-2xl bg-ink-50 px-3 py-2.5 dark:bg-white/5">
+            <p className="tnum min-w-0 text-[12px] font-bold text-ink-600 dark:text-ink-200">
+              {money(step.price)} / {unitSymbol(step.unit)}
+            </p>
+            <button onClick={() => setStep(null)} className="shrink-0 rounded-lg border border-ink-200 px-2.5 py-1 text-[11.5px] font-extrabold text-ink-600 transition hover:border-brand-400 dark:border-white/10 dark:text-ink-200">
+              {t("sell.other")}
+            </button>
+          </div>
+          <Field label={isAmount ? t("sell.amount") : weight ? t("sell.weightIn", { u: unitSymbol(step.unit) }) : t("sell.qtyIn", { u: unitSymbol(step.unit) })}>
+            <Input value={val} inputMode="decimal" autoFocus placeholder={isAmount ? "10" : "1"}
+              onChange={(e) => setVal(decimalInput(e.target.value))}
+              onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); submit(); } }}
+              className="tnum h-12 text-lg font-extrabold" />
+          </Field>
+          <div className="flex flex-wrap gap-1.5">
+            {(isAmount ? [5, 10, 20, 50, 100] : quickQty(step.unit)).map((c) => (
+              <button key={c} onClick={() => setVal(String(c))}
+                className={cx("tnum rounded-lg border px-3 py-1.5 text-[12px] font-extrabold transition", v === c ? "border-brand-500 bg-brand-50 text-brand-700 dark:bg-brand-500/15 dark:text-brand-200" : "border-ink-200 text-ink-600 hover:border-brand-400 dark:border-white/10 dark:text-ink-200")}>
+                {isAmount ? money(c) : `${qtyNum(c)} ${unitSymbol(step.unit)}`}
+              </button>
+            ))}
+          </div>
+          <div className="rounded-2xl border border-ink-100 p-3 dark:border-white/10">
+            <div className="flex items-baseline justify-between gap-3">
+              <span className="tnum text-[12px] font-bold text-ink-500 dark:text-ink-300">
+                {isAmount ? `= ${qtyNum(qty)} ${unitSymbol(step.unit)}` : `${qtyNum(qty)} ${unitSymbol(step.unit)} × ${money(step.price)}`}
+              </span>
+              <span className="tnum amount text-xl font-extrabold leading-tight text-ink-900 dark:text-white">{money(total)}</span>
+            </div>
+            {isAmount && v > 0 && !(qty > 0) ? (
+              <p className="mt-2 text-[11px] font-extrabold text-rose-600">{t("sell.tooSmall", { u: unitSymbol(step.unit) })}</p>
+            ) : null}
+            {ok && p.stock - baseQty < 0 ? (
+              <p className="mt-2 flex items-center gap-1.5 rounded-xl bg-amber-50 px-2.5 py-1.5 text-[11px] font-extrabold text-amber-700 dark:bg-amber-500/10 dark:text-amber-300">
+                <Icon name="alert" size={13} /> {t("pos.negativeWarn")}
+              </p>
+            ) : null}
+          </div>
+        </div>
+      )}
+    </Modal>
   );
 }
 

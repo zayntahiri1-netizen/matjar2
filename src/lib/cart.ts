@@ -109,6 +109,39 @@ export function amountLine(p: Product, amount: number, opts?: { unit?: string; w
   return { ...line, amount: a, noMerge: true };
 }
 
+/**
+ * The ways a product can be sold, offered when the cashier taps it:
+ *  • each pack (a 5 kg box of dates at its own 145), added at once;
+ *  • the base unit: a kg of dates at 45, after typing the weight (a piece is added at once);
+ *  • an amount from the base price ("10 dirhams of dates" = 0.222 kg), for products sold by
+ *    weight, volume or length.
+ * A pack in a measured unit without its own price (the gram of a kg product) is only another
+ * scale of the weight box, so it is not offered.
+ */
+export type SellOption =
+  | { kind: "unit"; unit: string; factor: number; price: number; ask: boolean }
+  | { kind: "amount"; unit: string; price: number };
+
+export function sellOptions(p: Product): SellOption[] {
+  const out: SellOption[] = [];
+  const seen = new Set<string>([p.baseUnit]);
+  for (const c of p.conversions) {
+    if (!c?.unit || seen.has(c.unit) || !(Number(c.factor) > 0)) continue;
+    const own = Number(c.price) > 0;
+    if (unitDef(c.unit).family !== "count" && !own) continue;
+    seen.add(c.unit);
+    out.push({ kind: "unit", unit: c.unit, factor: factorFor(p, c.unit), price: priceFor(p, c.unit), ask: false });
+  }
+  const measured = isMeasured(p);
+  const base = priceFor(p, p.baseUnit);
+  out.push({ kind: "unit", unit: p.baseUnit, factor: 1, price: base, ask: measured });
+  if (measured && base > 0) out.push({ kind: "amount", unit: p.baseUnit, price: base });
+  return out;
+}
+
+/** True when tapping the product should ask how it is sold (more than one way). */
+export const needsSellChoice = (p: Product) => sellOptions(p).length > 1 && (isMeasured(p) || p.conversions.some((c) => Number(c.price) > 0 && Number(c.factor) > 0 && c.unit !== p.baseUnit));
+
 /** Quantity bought for an amount at a unit price (3 decimals: grams of a kg product). */
 export const qtyForAmount = (amount: number, price: number) => (price > 0 ? round3(amount / price) : 0);
 
