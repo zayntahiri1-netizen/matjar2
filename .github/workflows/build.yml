@@ -87,7 +87,19 @@ jobs:
           TAHIRO_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           VERSION_CODE: ${{ github.run_number }}
           VERSION_NAME: 1.0.${{ github.run_number }}
-        run: gradle --no-daemon --stacktrace assembleRelease bundleRelease
+        run: |
+          set -o pipefail
+          if gradle --no-daemon --stacktrace assembleRelease bundleRelease 2>&1 | tee "$RUNNER_TEMP/gradle.log"; then exit 0; fi
+          # GitHub shows logs only to signed-in users: put the reason in an annotation
+          # (readable through the public API and in Termux) and in the run summary
+          {
+            grep -E -A10 '^\* What went wrong:' "$RUNNER_TEMP/gradle.log" | grep -v -E '^\* (Try|Exception is)|^--$' | head -n 40
+            grep -E '^e: |AAPT: error|: Error: |^ERROR:' "$RUNNER_TEMP/gradle.log" | head -n 20
+          } > "$RUNNER_TEMP/why.txt" || true
+          [ -s "$RUNNER_TEMP/why.txt" ] || tail -n 40 "$RUNNER_TEMP/gradle.log" > "$RUNNER_TEMP/why.txt"
+          { echo '### Android build failed'; echo '```'; cat "$RUNNER_TEMP/why.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          echo "::error title=Android build failed::$(sed -e 's/%/%25/g' -e 's/\r//g' "$RUNNER_TEMP/why.txt" | sed -e ':a' -e 'N' -e '$!ba' -e 's/\n/%0A/g')"
+          exit 1
       - name: Signing fingerprint next to the APK
         run: |
           if [ -s "$RUNNER_TEMP/signing-sha256.txt" ]; then

@@ -3,8 +3,8 @@
 #  matjar1 — publish everything from Termux, in one command
 #
 #   1. installs what is missing (git, gh, node, rsync, openssl, firebase-tools)
-#   2. signs in to GitHub, creates the Android signing key once and stores it
-#      as GitHub secrets
+#   2. signs in to GitHub and Firebase (all questions come first), creates the
+#      Android signing key once and stores it as GitHub secrets
 #   3. pushes this release to github.com/zayntahiri1-netizen/matjar2
 #   4. waits for GitHub Actions to build the admin site, the public storefront,
 #      the Android APK/AAB and the Windows program
@@ -13,11 +13,15 @@
 #      the admin site and the storefront
 #   6. copies the APK, AAB and EXE to Download/matjar1
 #
-#  Run:   bash scripts/termux-deploy.sh
+#  Run:   FIREBASE_ACCOUNT="owner@gmail.com" bash scripts/termux-deploy.sh
 #  Optional environment:
+#    FIREBASE_ACCOUNT="owner@gmail.com"  the Google account that owns the Firebase
+#                                    project; added to the Firebase CLI if needed and
+#                                    used for this project only (other projects keep
+#                                    their account). Without it: the first signed-in
+#                                    account that can open the project.
 #    ADMIN_EMAILS="a@x.com,b@y.com"  accounts allowed into the shop's data
-#                                    (default: the Google account signed in to
-#                                    the Firebase CLI; remembered for next time)
+#                                    (default: FIREBASE_ACCOUNT; remembered for next time)
 #    GH_TOKEN=...                    use this GitHub token instead of `gh auth login`
 #  Safe to run again for every new version: finished set-up steps are skipped.
 #  Messages are in English because Termux does not draw Arabic text correctly.
@@ -54,8 +58,8 @@ if ! command -v openssl >/dev/null 2>&1; then pkg install -y openssl-tool 2>/dev
 if ! command -v firebase >/dev/null 2>&1; then npm install -g firebase-tools; fi
 ok "git $(git --version | awk '{print $3}') · node $(node -v) · firebase $(firebase --version 2>/dev/null | tail -n1)"
 
-# ── 2. GitHub + Android signing key ───────────────────────────────────────────
-step 2/6 "GitHub and the Android signing key"
+# ── 2. sign-ins + Android signing key (every question is asked here) ─────────
+step 2/6 "Sign-ins (GitHub, Firebase) and the Android signing key"
 if [ -n "${GH_TOKEN:-}" ]; then
   export GH_TOKEN
 elif ! gh auth status -h github.com >/dev/null 2>&1; then
@@ -72,7 +76,59 @@ GH_NAME="$(gh api user -q '.name // .login')"
 gh repo view "$REPO" >/dev/null 2>&1 || fail "github.com/$REPO is not reachable with the account $GH_LOGIN."
 ok "GitHub: $GH_LOGIN → $REPO"
 
+# every Google account signed in to the Firebase CLI (lower case, one per line)
+fb_accounts() {
+  { firebase login:list 2>/dev/null || true; } \
+    | sed -n 's/.*Logged in as \([^[:space:]]*@[^[:space:]]*\).*/\1/p; s/^[[:space:]]*- \([^[:space:]]*@[^[:space:]]*\).*/\1/p' \
+    | tr '[:upper:]' '[:lower:]'
+}
+fb_opens() { grep -q "$PROJECT" <<<"$(firebase projects:list --account "$1" 2>/dev/null || true)"; }
+fb_signin() {   # $1 = suggested account (optional)
+  echo "  Sign in to Firebase with the Google account that owns $PROJECT${1:+ ($1)}:"
+  echo "  answer n to any question, open the link, choose the account, allow,"
+  echo "  check that the session ID matches, then copy the authorization code and paste it here."
+  if [ -z "$(fb_accounts)" ]; then firebase login --no-localhost
+  elif [ -n "${1:-}" ]; then firebase login:add "$1" --no-localhost
+  else firebase login:add --no-localhost; fi
+}
+WANT="$(printf '%s' "${FIREBASE_ACCOUNT:-}" | tr '[:upper:]' '[:lower:]' | tr -d ' ')"
+FB_EMAIL=""
+if [ -n "$WANT" ]; then
+  grep -qxF "$WANT" <<<"$(fb_accounts)" || fb_signin "$WANT"
+  grep -qxF "$WANT" <<<"$(fb_accounts)" || fail "the Firebase CLI is not signed in as $WANT — run again and choose $WANT in the browser."
+  fb_opens "$WANT" || fail "$WANT cannot open the Firebase project $PROJECT — check the account."
+  FB_EMAIL="$WANT"
+else
+  while read -r a; do
+    if [ -n "$a" ] && fb_opens "$a"; then FB_EMAIL="$a"; break; fi
+  done <<<"$(fb_accounts)"
+  if [ -z "$FB_EMAIL" ]; then
+    fb_signin ""
+    while read -r a; do
+      if [ -n "$a" ] && fb_opens "$a"; then FB_EMAIL="$a"; break; fi
+    done <<<"$(fb_accounts)"
+  fi
+  [ -n "$FB_EMAIL" ] || fail "none of the signed-in Google accounts can open $PROJECT — run again with FIREBASE_ACCOUNT=\"owner@gmail.com\"."
+fi
+ok "Firebase: $FB_EMAIL (can open $PROJECT)"
+
 mkdir -p "$KEYS" && chmod 700 "$KEYS"
+# accounts allowed into the shop's data (written into firestore.rules in step 5, never pushed)
+if [ -n "${ADMIN_EMAILS:-}" ]; then owners="$ADMIN_EMAILS"; remember=1
+elif [ -s "$KEYS/owners" ]; then owners="$(cat "$KEYS/owners")"; remember=0
+else owners="$FB_EMAIL"; remember=0; fi
+owners="$(printf '%s' "$owners" | tr '[:upper:]' '[:lower:]' | tr ';' ',' | tr -d ' \r\n' | sed 's/,,*/,/g; s/^,//; s/,$//')"
+IFS=',' read -ra list <<<"$owners"
+[ ${#list[@]} -gt 0 ] || fail "no owner e-mail — set ADMIN_EMAILS=\"you@gmail.com\" and run again."
+for e in "${list[@]}"; do
+  [[ "$e" =~ ^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$ ]] || fail "not an e-mail address: $e"
+done
+if [ "$remember" = 1 ]; then printf '%s\n' "$owners" > "$KEYS/owners" && chmod 600 "$KEYS/owners"; fi
+ok "accounts allowed into the shop's data: ${owners//,/, }"
+if [ "$remember" = 0 ] && ! grep -qxF "$FB_EMAIL" <<<"${owners//,/$'\n'}"; then
+  warn "these were saved by an earlier run and do not include $FB_EMAIL — to change them: ADMIN_EMAILS=\"$FB_EMAIL\""
+fi
+
 SECRETS="$(gh secret list -R "$REPO" 2>/dev/null || true)"
 if grep -q '^ANDROID_KEYSTORE_B64' <<<"$SECRETS"; then
   ok "Android signing key already stored in GitHub"
@@ -160,40 +216,27 @@ for a in web-admin web-store android windows; do
   else warn "$a is missing — that part of the build failed; details: gh run view $RUN_ID -R $REPO --log-failed"; fi
 done
 [ -f "$REL/web-admin/index.html" ] || fail "the website build is missing, nothing was published."
+if [ -z "$(find "$REL/android" -name '*.apk' 2>/dev/null)" ]; then
+  # GitHub shows build logs only to signed-in users: print the reason here
+  warn "why the Android build failed:"
+  { gh run view "$RUN_ID" -R "$REPO" --log-failed 2>/dev/null || true; } \
+    | cut -f3- | sed -E 's/^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z ?//' \
+    | grep -E -A8 '^\* What went wrong:|^e: |AAPT: error|: Error: |^ERROR:' \
+    | grep -v -E '^\* (Try|Get more help|Exception is)|^> (Run with|Get more help)|^--$|^[[:space:]]*$' \
+    | head -n 30 | sed 's/^/      /' || true
+fi
 
 # ── 5. Firebase ───────────────────────────────────────────────────────────────
 step 5/6 "Firebase ($PROJECT)"
 cd "$WORK"
-fb_email() { { firebase login:list 2>/dev/null || true; } | sed -n 's/.*Logged in as \([^[:space:]]*\).*/\1/p' | head -n1; }
-FB_EMAIL="$(fb_email)"
-if [ -z "$FB_EMAIL" ]; then
-  echo "  Sign in to Firebase with the Google account that owns the project:"
-  echo "  answer n to the two questions, open the link, choose the account, allow,"
-  echo "  check that the session ID matches, then copy the authorization code and paste it here."
-  firebase login --no-localhost
-  FB_EMAIL="$(fb_email)"
-fi
-[ -n "$FB_EMAIL" ] || fail "not signed in to Firebase."
-ok "Firebase account: $FB_EMAIL"
-
-# owners of the shop's data → firestore.rules (kept out of the public repository)
-if [ -n "${ADMIN_EMAILS:-}" ]; then owners="$ADMIN_EMAILS"
-elif [ -s "$KEYS/owners" ]; then owners="$(cat "$KEYS/owners")"
-else owners="$FB_EMAIL"; fi
-owners="$(printf '%s' "$owners" | tr '[:upper:]' '[:lower:]' | tr ';' ',' | tr -d ' \r\n' | sed 's/,,*/,/g; s/^,//; s/,$//')"
-IFS=',' read -ra list <<<"$owners"
-[ ${#list[@]} -gt 0 ] || fail "no owner e-mail — set ADMIN_EMAILS=\"you@gmail.com\" and run again."
-for e in "${list[@]}"; do
-  [[ "$e" =~ ^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$ ]] || fail "not an e-mail address: $e"
-done
-printf '%s\n' "$owners" > "$KEYS/owners" && chmod 600 "$KEYS/owners"
+firebase login:use "$FB_EMAIL" >/dev/null 2>&1 || true   # this folder keeps using that account; other projects keep theirs
+fb() { firebase "$@" --project "$PROJECT" --account "$FB_EMAIL"; }
 quoted="$(printf '%s' "$owners" | sed "s/,/', '/g")"
 sed -i "s|^\( *let owners = \)\[.*\];|\1['$quoted'];|" firebase/firestore.rules
 grep -qF "let owners = ['$quoted'];" firebase/firestore.rules || fail "could not write the owners into firebase/firestore.rules"
-ok "accounts allowed into the shop's data: ${owners//,/, }"
 
-if ! grep -q "$STORE_SITE" <<<"$(firebase hosting:sites:list --project "$PROJECT" 2>/dev/null || true)"; then
-  firebase hosting:sites:create "$STORE_SITE" --app "$STORE_WEBAPP_ID" --project "$PROJECT"
+if ! grep -q "$STORE_SITE" <<<"$(fb hosting:sites:list 2>/dev/null || true)"; then
+  fb hosting:sites:create "$STORE_SITE" --app "$STORE_WEBAPP_ID"
   ok "storefront site created: $STORE_SITE"
 else
   ok "storefront site exists"
@@ -214,10 +257,10 @@ else
   warn "signing fingerprint unknown — links to the site will open in the browser instead of the app"
 fi
 
-firebase deploy --only firestore --project "$PROJECT" --non-interactive   # turns on Firestore and creates the database the first time
-firebase deploy --only auth --project "$PROJECT" --non-interactive \
+fb deploy --only firestore --non-interactive   # turns on Firestore and creates the database the first time
+fb deploy --only auth --non-interactive \
   || warn "e-mail sign-in was not switched on automatically — Firebase console → Authentication → Get started → Email/Password → Enable → Save"
-firebase deploy --only hosting --project "$PROJECT" --non-interactive -m "release ${SHA:0:7}"
+fb deploy --only hosting --non-interactive -m "release ${SHA:0:7}"
 git -C "$WORK" checkout -q -- firebase/firestore.rules   # keep the owners out of the repository copy
 
 # ── 6. apps to install ────────────────────────────────────────────────────────

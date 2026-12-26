@@ -32,28 +32,34 @@
 2. افتح Termux والصق الأوامر التالية:
 
 ```bash
-ls /sdcard/Download >/dev/null 2>&1 || { termux-setup-storage; sleep 8; }
-pkg update -y && pkg install -y unzip
+ls /sdcard/Download >/dev/null 2>&1 || termux-setup-storage
+for i in $(seq 30); do ls /sdcard/Download >/dev/null 2>&1 && break; sleep 2; done
+yes | pkg upgrade
+pkg install -y unzip
 Z="$(ls -t /sdcard/Download/matjar2*.zip | head -n1)"
 rm -rf ~/matjar2-release && mkdir -p ~/matjar2-release && unzip -q "$Z" -d ~/matjar2-release
-bash ~/matjar2-release/matjar2/scripts/termux-deploy.sh
+FIREBASE_ACCOUNT="owner@gmail.com" ADMIN_EMAILS="owner@gmail.com" bash ~/matjar2-release/matjar2/scripts/termux-deploy.sh
 ```
 
-يسألك السكربت مرتين فقط:
+ضع مكان `owner@gmail.com` بريد حساب Google الذي يملك مشروع Firebase ‏`matjar1-a6721`:
+- `FIREBASE_ACCOUNT`: الحساب الذي ينشر به السكربت. إن كان Firebase CLI في Termux مسجَّلًا بحساب آخر (لمشاريع أخرى)، يضيف السكربت هذا الحساب ويستعمله لهذا المشروع وحده، ويبقى الحساب الآخر لمشاريعه.
+- `ADMIN_EMAILS`: الحسابات التي تدخل إلى بيانات المتجر. تُحفَظ في الهاتف، فلا حاجة إلى كتابتها في الإصدارات التالية.
+
+يطرح السكربت أسئلته كلها في البداية، قبل البناء الطويل:
 - **GitHub:** يعرض رمزًا من 8 أحرف. انسخه، واضغط Enter، فتُفتح صفحة GitHub في المتصفح. الصق الرمز، واضغط **Continue**، ثم زر **Authorize** الأخضر، وارجع إلى Termux.
-- **Firebase:** يسأل سؤالين (Gemini، وجمع بيانات الاستخدام): اكتب `n` لكل منهما. ثم يعرض رقم جلسة (session ID) ورابطًا. افتح الرابط، وسجّل الدخول بحساب Google الذي يملك مشروع Firebase، واسمح بالوصول، وتأكد أن رقم الجلسة في الصفحة هو نفسه الذي في Termux، ثم انسخ رمز التفويض والصقه في Termux واضغط Enter.
+- **Firebase** (إن لم يكن الحساب مسجَّلًا من قبل): إن ظهر سؤال فاكتب `n`. ثم يعرض رقم جلسة (session ID) ورابطًا. افتح الرابط، واختر حساب Google الذي كتبته في `FIREBASE_ACCOUNT`، واسمح بالوصول، وتأكد أن رقم الجلسة في الصفحة هو نفسه الذي في Termux، ثم انسخ رمز التفويض والصقه في Termux واضغط Enter. إن اخترت حسابًا آخر يتوقف السكربت قبل رفع أي شيء.
 
 بعدها يعمل وحده: ينشئ مفتاح توقيع تطبيق أندرويد ويحفظه في أسرار GitHub، ويرفع الكود، وينتظر البناء (نحو 10 دقائق)، وينشئ قاعدة Firestore وموقع المتجر العام إن لم يوجدا، وينشر القواعد وتسجيل الدخول والموقعين، ثم ينسخ ملفات APK وAAB وEXE إلى `Download/matjar1`.
 
 ### كل إصدار جديد
-الأوامر نفسها بعد تنزيل الملف الجديد. الخطوات التي تمت من قبل تُتخطّى تلقائيًا.
+الأوامر نفسها بعد تنزيل الملف الجديد (يمكن حذف `ADMIN_EMAILS` لأنها محفوظة). الخطوات التي تمت من قبل تُتخطّى تلقائيًا.
 
 ---
 
 ## 3) أول دخول
 
 1. افتح https://matjar1-a6721.web.app
-2. اضغط **أول مرة؟ أنشئ حساب المالك**، واكتب بريد حساب Google نفسه الذي سجّلت به دخول Firebase في Termux، وكلمة سر من 6 أحرف أو أكثر.
+2. اضغط **أول مرة؟ أنشئ حساب المالك**، واكتب البريد الذي وضعته في `ADMIN_EMAILS`، وكلمة سر من 6 أحرف أو أكثر.
 3. تصلك رسالة تأكيد. اضغط الرابط الذي فيها، ثم ارجع إلى الموقع، فيُفتح المتجر وحده. إن لم تجدها فابحث في مجلد Spam.
 4. اختر **متجر فارغ** (رمز المالك الأول `0000`، غيّره من صفحة الموظفين) أو **بيانات تجريبية**.
 5. على الهاتف وعلى الحاسوب: سجّل الدخول بالحساب نفسه، فتظهر البيانات نفسها.
@@ -102,7 +108,8 @@ ADMIN_EMAILS="owner@gmail.com,staff@gmail.com" bash ~/matjar2-release/matjar2/sc
 | الرسالة | الحل |
 |---|---|
 | `no build started` | افتح github.com/zayntahiri1-netizen/matjar2/actions، وإن طلب GitHub تفعيل الـ workflows فوافق، ثم أعد الأمر |
-| `android is missing` أو `windows is missing` | نُشر الموقعان، وفشل بناء التطبيق فقط. التفاصيل: `gh run view --log-failed -R zayntahiri1-netizen/matjar2` |
+| `android is missing` أو `windows is missing` | نُشر الموقعان، وفشل بناء التطبيق فقط. يطبع السكربت سبب فشل أندرويد تحت `why the Android build failed` |
+| `Unable to check whether firebasehosting.googleapis.com is enabled` أو `permission denied` | Firebase CLI يعمل بحساب لا يملك المشروع: أعد الأمر مع `FIREBASE_ACCOUNT` ببريد مالك المشروع |
 | `e-mail sign-in was not switched on automatically` | من console.firebase.google.com: اختر المشروع ← **Authentication** ← **Get started** ← **Email/Password** ← فعّل المفتاح الأول ← **Save** |
 | شاشة «هذا الحساب لا يملك صلاحية» | البريد ليس في القائمة: أعد النشر مع `ADMIN_EMAILS` |
 | لم تصل رسالة التأكيد | ابحث في Spam، أو اضغط «أرسل الرابط مرة أخرى» |
