@@ -7,8 +7,6 @@ import { useStore, DEVICE_ICON } from "@/lib/store";
 import { Badge, Button, Field, Icon, Input, Segmented, Sheet, TD, TH, TableWrap, cx } from "./ui";
 import { unitSymbol } from "@/lib/units";
 import { isAdHoc } from "@/lib/cart";
-import { localDay } from "@/lib/coupons";
-import { Receipt, useCouponLines } from "./Receipt";
 import { nativePrint, nativeShare } from "@/lib/native";
 
 /**
@@ -22,21 +20,11 @@ export function InvoiceSheet({ saleId, onClose }: { saleId: string | null; onClo
   const [qtys, setQtys] = useState<Record<string, string>>({});
   const [refund, setRefund] = useState<"cash" | "credit">("cash");
   const [reason, setReason] = useState("");
-  const couponLines = useCouponLines();
 
   if (!snap || !saleId) return null;
   const sale = snap.sales.find((s) => s.id === saleId);
   if (!sale) return null;
   const items = snap.saleItems.filter((i) => i.saleId === sale.id);
-  // the next-visit coupon this invoice earned
-  const earned = snap.coupons.find((c) => c.saleId === sale.id) ?? null;
-  // a reprint carries the coupon only while it can still be used
-  const openCoupon = earned && !earned.voided && !earned.usedBy && earned.expiresOn >= localDay() ? earned : null;
-  const cp = openCoupon ? couponLines(openCoupon) : null;
-  // the paper invoice (the one set in Invoice settings) for a normal sale; a void or a return keeps the plain text
-  const paper = sale.status !== "return" && sale.status !== "void";
-  const change = Math.max(0, sale.change ?? 0);
-  const toDebt = sale.tendered ? Math.max(0, round2(sale.tendered - sale.paidCash - change)) : 0;
   const me = snap.staff.find((s) => s.id === currentStaffId) ?? null;
   const worker = session?.kind === "worker";
   const canVoid = worker ? can("canDelete") : me ? me.perms.canDelete || me.role === "owner" : true;
@@ -56,7 +44,6 @@ export function InvoiceSheet({ saleId, onClose }: { saleId: string | null; onClo
 
   const text = [
     `${snap.shop.name} — ${sale.ref}${isNegative ? ` (${t("ret.items")})` : ""}`,
-    paper && snap.shop.receiptTitle?.trim() ? snap.shop.receiptTitle.trim() : "",
     `${date(sale.createdAt, "datetime")} · ${sale.staffName ?? ""}`,
     `${t("pos.customer")}: ${sale.customerName ?? t("pos.walkIn")}`,
     "—".repeat(14),
@@ -65,9 +52,7 @@ export function InvoiceSheet({ saleId, onClose }: { saleId: string | null; onClo
     `${t("pos.total")}: ${money(Math.abs(sale.total))}`,
     `${t("pos.cash")}: ${money(Math.abs(sale.paidCash))} · ${t("pos.card")}: ${money(Math.abs(sale.paidCard))} · ${t("pos.credit")}: ${money(Math.abs(sale.paidCredit))}`,
     sale.note ? `${t("pos.note")}: ${sale.note}` : "",
-    paper && snap.shop.receiptOffers?.trim() ? `${t("rcp.offers")}: ${snap.shop.receiptOffers.trim()}` : "",
-    ...(cp ? [`★ ${t("rcp.keep")} ★`, cp.what, cp.terms, cp.until, `${t("cpn.code")}: ${cp.code}`] : []),
-    snap.shop.receiptFooter?.trim() || t("pos.thanks"),
+    snap.shop.receiptFooter ?? t("pos.thanks"),
   ].filter(Boolean).join("\n");
 
   const doReturn = () => {
@@ -117,14 +102,12 @@ export function InvoiceSheet({ saleId, onClose }: { saleId: string | null; onClo
           </>
         )
       }>
-      <div className="space-y-3">
+      <div className="print-area space-y-3">
         <div className="flex flex-wrap items-center gap-1.5">
           <Badge tone={sale.status === "void" ? "rose" : isNegative ? "indigo" : sale.status === "paid" ? "mint" : "amber"}>{sale.status}</Badge>
           <Badge tone="slate" icon={sale.device === "phone" ? "phone" : sale.device === "tablet" ? "tablet" : "desktop"}>{sale.device ?? "—"}</Badge>
           <Badge tone="teal">{sale.currency}</Badge>
           {sale.paidCredit > 0 ? <Badge tone="rose" icon="book">{t("pos.due")} {money(sale.paidCredit)}</Badge> : null}
-          {sale.couponCode ? <Badge tone="mint" icon="tag">{t("rcp.usedCoupon", { code: sale.couponCode })} −{money(sale.discount)}</Badge> : null}
-          {earned ? <Badge tone={earned.voided ? "rose" : earned.usedBy ? "indigo" : "teal"} icon="tag">{t("cpn.earned", { code: earned.code })} · {t(`rcp.state.${earned.voided ? "voided" : earned.usedBy ? "used" : earned.expiresOn < localDay() ? "expired" : "open"}`)}</Badge> : null}
           {me ? <Badge tone="neutral" icon="user">{me.emoji} {me.name}</Badge> : null}
         </div>
 
@@ -210,15 +193,9 @@ export function InvoiceSheet({ saleId, onClose }: { saleId: string | null; onClo
           </p>
         ) : null}
 
-        {paper ? (
-          <Receipt shop={snap.shop} sale={sale} items={items} change={change} toDebt={toDebt} coupon={openCoupon} width={snap.shop.printWidth ?? "80"} />
-        ) : (
-          <div className={snap.shop.printWidth === "58" ? "receipt-58" : "receipt-80"}>
-            <div className="print-area rounded-2xl border border-dashed border-ink-300 bg-white p-3 font-mono text-[11px] text-ink-900 dark:border-white/20">
-              <pre className="whitespace-pre-wrap break-words">{text}</pre>
-            </div>
-          </div>
-        )}
+        <div className={cx("rounded-2xl border border-dashed border-ink-300 bg-white p-3 font-mono text-[11px] text-ink-900 dark:border-white/20", snap.shop.printWidth === "58" ? "receipt-58" : "receipt-80")}>
+          <pre className="whitespace-pre-wrap break-words">{text}</pre>
+        </div>
         <p className="text-center text-[10px] font-bold text-ink-400">{DEVICE_ICON[sale.device ?? ""] ?? "🖥️"} {sale.device} · {sale.id}</p>
       </div>
     </Sheet>

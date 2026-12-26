@@ -66,7 +66,7 @@ export function CommandPalette({ open, onClose, trigger }: { open: boolean; onCl
     const pages: [string, string, IconName][] = [
       ["/", "nav.dashboard", "dashboard"], ["/pos", "nav.pos", "cart"], ["/sales", "dash.sales", "receipt"],
       ["/inventory", "nav.inventory", "box"], ["/purchases", "nav.purchases", "truck"], ["/ledger", "nav.ledger", "book"],
-      ["/staff", "nav.staff", "users"], ["/shops", "nav.shops", "store"], ["/invoice", "nav.invoice", "receipt"], ["/reports", "nav.reports", "chart"], ["/expenses", "nav.expenses", "wallet"],
+      ["/staff", "nav.staff", "users"], ["/shops", "nav.shops", "store"], ["/reports", "nav.reports", "chart"], ["/expenses", "nav.expenses", "wallet"],
       ["/settings", "nav.settings", "settings"], ["/audit", "nav.audit", "shield"],
     ];
     for (const [href, key, icon] of pages) {

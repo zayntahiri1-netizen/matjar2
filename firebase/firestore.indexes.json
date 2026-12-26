@@ -195,20 +195,6 @@
           "order": "ASCENDING"
         }
       ]
-    },
-    {
-      "collectionGroup": "coupons",
-      "queryScope": "COLLECTION",
-      "fields": [
-        {
-          "fieldPath": "shopId",
-          "order": "ASCENDING"
-        },
-        {
-          "fieldPath": "_ts",
-          "order": "ASCENDING"
-        }
-      ]
     }
   ],
   "fieldOverrides": [

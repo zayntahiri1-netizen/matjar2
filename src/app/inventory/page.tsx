@@ -11,7 +11,7 @@ import { deadStock, lowStock, productStats, rangeFor, reorderSuggestions, toCSV,
 import { cartTotals, costFor, lineFrom } from "@/lib/cart";
 import { download } from "@/lib/download";
 import { factorFor, stockIn, unitOptions } from "@/lib/cart";
-import { Barcode } from "@/components/Barcode";
+import JsBarcode from "jsbarcode";
 import type { Product } from "@/lib/types";
 import type { UnitConversion } from "@/db/schema";
 import { printNow } from "@/lib/print";
@@ -673,6 +673,23 @@ function ReorderPanel({ onClose }: { onClose: () => void }) {
 const r2f = (r: Reorder) => r.factor;
 
 /* ─────────────────────────── barcode labels ─────────────────────────── */
+
+export function Barcode({ value, height = 38, width = 1.5, fontSize = 11 }: { value: string; height?: number; width?: number; fontSize?: number }) {
+  const ref = useRef<SVGSVGElement>(null);
+  useEffect(() => {
+    if (!ref.current || !value) return;
+    const tryFormat = (format: string) => {
+      JsBarcode(ref.current as unknown as SVGElement, value, { format, height, width, displayValue: true, fontSize, margin: 2, background: "#ffffff", lineColor: "#0b1c31" });
+    };
+    try {
+      if (/^\d{12,13}$/.test(value)) tryFormat("EAN13");
+      else tryFormat("CODE128");
+    } catch {
+      try { tryFormat("CODE128"); } catch { /* unusable code */ }
+    }
+  }, [value, height, width, fontSize]);
+  return <svg ref={ref} className="mx-auto block" />;
+}
 
 function LabelsSheet({ products, onClose }: { products: Product[]; onClose: () => void }) {
   const { t, money, num } = useI18n();

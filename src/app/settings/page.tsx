@@ -1,7 +1,6 @@
 "use client";
 
 import { decimalInput } from "@/lib/money";
-import Link from "next/link";
 import React, { useRef, useState } from "react";
 import { useI18n } from "@/lib/i18n";
 import { LANGS } from "@/lib/i18n/dict";
@@ -20,8 +19,6 @@ import { listsFromBackup } from "@/lib/shops";
 import { SignOutButton } from "@/components/AccountMenu";
 import { AiSection, ShopsSection, storefrontUrl } from "@/components/SettingsShops";
 import { printNow } from "@/lib/print";
-import { OwnerConfirm } from "@/components/OwnerConfirm";
-import type { Lists } from "@/lib/types";
 
 export default function SettingsPage() {
   const {
@@ -30,8 +27,6 @@ export default function SettingsPage() {
   } = useI18n();
   const { snap, lists, upsert, status, pending, lastSync, syncNow, resetDemo, resetEmpty, replaceSnapshot, device, setDevice, notify, account } = useStore();
   const fileRef = useRef<HTMLInputElement>(null);
-  // wipe, demo data and restore replace everything on every device: the owner's password first
-  const [ask, setAsk] = useState<{ kind: "wipe" | "demo" | "restore"; next?: Lists } | null>(null);
   const pwa = usePWA();
   const [theme, setThemeState] = useState(() => (typeof document !== "undefined" && document.documentElement.classList.contains("dark") ? "dark" : "light"));
 
@@ -62,7 +57,9 @@ export default function SettingsPage() {
       const parsed = JSON.parse(text) as { snapshot?: unknown };
       const next = listsFromBackup(parsed?.snapshot ?? parsed);
       if (!next || !Array.isArray(next.products)) throw new Error("bad file");
-      setAsk({ kind: "restore", next });
+      if (!confirm(t("set.restoreConfirm", { n: next.shops.length }))) return;
+      replaceSnapshot(next);
+      notify(t("set.restoreNow"));
     } catch {
       notify("restore failed", "err");
     }
@@ -158,14 +155,13 @@ export default function SettingsPage() {
                   </Select>
                 </Field>
               </div>
-              <Link href="/invoice" className="flex items-center gap-3 rounded-2xl border border-brand-200 bg-brand-50 p-3 transition hover:border-brand-400 dark:border-brand-500/30 dark:bg-brand-500/10">
-                <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-white text-brand-700 dark:bg-brand-500/20 dark:text-brand-200"><Icon name="receipt" size={18} /></span>
-                <span className="min-w-0 flex-1">
-                  <span className="block text-[13px] font-extrabold text-brand-900 dark:text-brand-100">{t("rcp.settings")}</span>
-                  <span className="block text-[11px] font-bold text-brand-800/80 dark:text-brand-200/80">{t("rcp.settingsLink")}</span>
-                </span>
-                <Icon name="chevronLeft" size={18} className="shrink-0 text-brand-700 ltr:rotate-180 dark:text-brand-200" />
-              </Link>
+              <Field label={t("inv.name")} hint={t("set.receipt")}>
+                <Textarea defaultValue={shop.receiptHeader ?? ""} onBlur={(e) => setShop({ receiptHeader: e.target.value }, "تعديل ترويسة الإيصال")} />
+              </Field>
+              <Field label={t("pos.note")} hint={t("pos.receipt")}>
+                <Textarea defaultValue={shop.receiptFooter ?? ""} onBlur={(e) => setShop({ receiptFooter: e.target.value }, "تعديل تذييل الإيصال")} />
+              </Field>
+              <Field label="address"><Input defaultValue={shop.address ?? ""} onBlur={(e) => setShop({ address: e.target.value }, "تعديل العنوان")} /></Field>
             </div>
           </SectionCard>
 
@@ -262,6 +258,48 @@ export default function SettingsPage() {
             </div>
           </SectionCard>
 
+          {/* live receipt preview */}
+          <SectionCard icon="receipt" title={t("rcp.preview")} sub={t("rcp.live")}
+            action={<Button size="xs" variant="outline" icon="printer" onClick={() => printNow()}>{t("pos.print")}</Button>}>
+            <div className="flex flex-col items-center gap-3">
+              <div className={cx("w-full rounded-2xl bg-ink-100/70 p-3 dark:bg-black/30", shop.printWidth === "58" ? "receipt-58" : "receipt-80")}>
+                <div className="print-area mx-auto rounded-lg border border-dashed border-ink-300 bg-white p-3 font-mono text-[11px] leading-relaxed text-ink-900"
+                  style={{ maxWidth: shop.printWidth === "58" ? "58mm" : shop.printWidth === "80" ? "80mm" : "100%" }}>
+                  <p className="text-center text-[12px] font-extrabold">{shop.name}</p>
+                  {shop.receiptHeader ? <p className="whitespace-pre-wrap text-center">{shop.receiptHeader}</p> : null}
+                  <p className="my-1 text-center">--------------------------------</p>
+                  <p>{t("common.ref")}: INV-00593</p>
+                  <p>{date(new Date().toISOString(), "datetime")}</p>
+                  <p>{t("pos.customer")}: {t("pos.walkIn")}</p>
+                  <p className="my-1">--------------------------------</p>
+                  {snap.products.slice(0, 3).map((p) => (
+                    <div key={p.id} className="mb-0.5">
+                      <p>{p.name}</p>
+                      <p className="flex justify-between">
+                        <span>1 {unitSymbol(p.baseUnit)} × {money(p.sellPrice)}</span>
+                        <span>{money(p.sellPrice)}</span>
+                      </p>
+                    </div>
+                  ))}
+                  <p className="my-1">--------------------------------</p>
+                  <p className="flex justify-between font-extrabold"><span>{t("pos.total")}</span><span>{money(snap.products.slice(0, 3).reduce((a, p) => a + p.sellPrice, 0))}</span></p>
+                  <p className="flex justify-between"><span>{t("pos.paid")}</span><span>{money(snap.products.slice(0, 3).reduce((a, p) => a + p.sellPrice, 0))}</span></p>
+                  <p className="my-1 text-center">--------------------------------</p>
+                  {shop.receiptFooter ? <p className="whitespace-pre-wrap text-center">{shop.receiptFooter}</p> : <p className="text-center">{t("pos.thanks")}</p>}
+                  <p className="mt-1 text-center text-[9px]">Tahiro POS · {shop.printWidth}mm · {t("app.free")}</p>
+                </div>
+              </div>
+              <div className="flex w-full gap-1.5">
+                {(["58", "80", "share"] as const).map((w) => (
+                  <button key={w} onClick={() => setShop({ printWidth: w }, `عرض الطباعة: ${w}`)}
+                    className={cx("flex-1 rounded-xl border py-2 text-[11px] font-extrabold transition", shop.printWidth === w ? "border-brand-500 bg-brand-50 text-brand-800 dark:bg-brand-500/10 dark:text-brand-200" : "border-ink-200 text-ink-500 dark:border-white/10")}>
+                    {w === "share" ? "share / PDF" : `${w} mm`}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </SectionCard>
+
           {/* sync & devices */}
           <AiSection />
 
@@ -335,23 +373,11 @@ export default function SettingsPage() {
                 <input ref={fileRef} type="file" accept="application/json" className="hidden"
                   onChange={(e) => { const f = e.target.files?.[0]; if (f) void restore(f); e.target.value = ""; }} />
                 {/* emptying the shop is what an owner leaving the demo needs; bringing the demo back is the rare one */}
-                <Button variant="danger" icon="trash" className="sm:col-span-2" onClick={() => setAsk({ kind: "wipe" })}>{t("set.resetEmpty")}</Button>
-                <Button variant="outline" icon="refresh" className="sm:col-span-2" onClick={() => setAsk({ kind: "demo" })}>{t("set.resetDemo")}</Button>
-                <p className="flex items-start gap-1.5 text-[11px] font-bold text-ink-500 sm:col-span-2 dark:text-ink-300">
-                  <Icon name="lock" size={13} className="mt-0.5 shrink-0" /> {t("own.hint")}
-                </p>
+                <Button variant="danger" icon="trash" className="sm:col-span-2"
+                  onClick={() => { if (confirm(t("set.resetEmptyConfirm"))) void resetEmpty(); }}>{t("set.resetEmpty")}</Button>
+                <Button variant="outline" icon="refresh" className="sm:col-span-2"
+                  onClick={() => { if (confirm(t("set.resetDemoConfirm"))) void resetDemo(); }}>{t("set.resetDemo")}</Button>
               </div>
-              <OwnerConfirm open={Boolean(ask)} email={account?.email ?? null}
-                title={ask?.kind === "wipe" ? t("set.resetEmpty") : ask?.kind === "demo" ? t("set.resetDemo") : t("set.restoreNow")}
-                body={ask?.kind === "wipe" ? t("set.resetEmptyConfirm") : ask?.kind === "demo" ? t("set.resetDemoConfirm") : t("set.restoreConfirm", { n: ask?.next?.shops.length ?? 0 })}
-                action={ask?.kind === "wipe" ? t("own.wipe") : ask?.kind === "demo" ? t("own.demo") : t("own.restore")}
-                onClose={() => setAsk(null)}
-                onConfirm={async (password) => {
-                  if (!ask) return;
-                  if (ask.kind === "wipe") await resetEmpty(password);
-                  else if (ask.kind === "demo") await resetDemo(password);
-                  else if (ask.next) { await replaceSnapshot(ask.next, password); notify(t("set.restoreNow")); }
-                }} />
             </div>
           </SectionCard>
         </div>

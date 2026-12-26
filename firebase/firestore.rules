@@ -44,9 +44,9 @@ service cloud.firestore {
     function ownEntity(entity) {
       return entity in ['sales', 'saleItems', 'purchases', 'purchaseItems', 'payments', 'expenses', 'shifts', 'audit'];
     }
-    // his shop's catalogue and parties, and its next-visit coupons (any seller may take one)
+    // his shop's catalogue and parties
     function shopEntity(entity) {
-      return entity in ['shops', 'categories', 'products', 'customers', 'suppliers', 'coupons'];
+      return entity in ['shops', 'categories', 'products', 'customers', 'suppliers'];
     }
 
     function workerMayRead(storeId, entity) {
@@ -81,38 +81,13 @@ service cloud.firestore {
         || (hasPerm(storeId, 'canPurchase') && keys.hasOnly(['stock', 'purchasedQty', 'costPrice', 'updatedAt', '_ts']));
     }
 
-    // a coupon printed on one of his own invoices: his, in his shop, and not taken by anybody else
-    // (offline, the same device may earn it and use or cancel it before it reaches the cloud)
-    function couponCreate(storeId) {
-      return inMyShop(storeId)
-        && request.resource.data.by == request.auth.uid
-        && (request.resource.data.get('usedBy', null) == null || request.resource.data.get('usedByUid', null) == request.auth.uid)
-        && !deleting();
-    }
-    // what a worker may change on a coupon: take a free one for his sale, free one he took
-    // (he voided that sale), or cancel one his own invoice earned (he voided or returned it).
-    // Nothing else of a coupon changes, and nobody takes one already taken.
-    function couponUpdate(storeId) {
-      let keys = request.resource.data.diff(resource.data).affectedKeys();
-      let useKeys = ['usedBy', 'usedInvoice', 'usedAt', 'usedByUid', 'updatedAt', '_ts'];
-      return inMyShop(storeId) && !deleting() && (
-        (keys.hasOnly(useKeys) && resource.data.get('usedBy', null) == null && resource.data.get('voided', false) == false
-          && request.resource.data.usedBy != null && request.resource.data.usedByUid == request.auth.uid)
-        || (keys.hasOnly(useKeys) && resource.data.get('usedByUid', null) == request.auth.uid
-          && request.resource.data.get('usedBy', null) == null && request.resource.data.get('usedByUid', null) == null)
-        || (keys.hasOnly(['voided', 'updatedAt', '_ts']) && resource.data.get('by', '') == request.auth.uid
-          && request.resource.data.voided == true)
-      );
-    }
-
     function workerMayCreate(storeId, entity, docId) {
       return (ownEntity(entity) && ownRowAllowed(storeId, entity))
         || (entity == 'customers' && inMyShop(storeId))
         || (entity == 'suppliers' && inMyShop(storeId) && (hasPerm(storeId, 'canPurchase') || hasPerm(storeId, 'canManageDebt')))
         || (entity == 'products' && inMyShop(storeId)
             && (hasPerm(storeId, 'canManageStock') || isOpenItem(request.resource.data.get('categoryId', ''))))
-        || (entity == 'categories' && inMyShop(storeId) && (hasPerm(storeId, 'canManageStock') || isOpenItem(docId)))
-        || (entity == 'coupons' && couponCreate(storeId));
+        || (entity == 'categories' && inMyShop(storeId) && (hasPerm(storeId, 'canManageStock') || isOpenItem(docId)));
     }
 
     function workerMayUpdate(storeId, entity) {
@@ -125,7 +100,6 @@ service cloud.firestore {
               && (hasPerm(storeId, 'canPurchase') || hasPerm(storeId, 'canManageDebt')))
           || (entity == 'products' && inMyShop(storeId) && (hasPerm(storeId, 'canManageStock') || stockOnly(storeId)))
           || (entity == 'categories' && inMyShop(storeId) && hasPerm(storeId, 'canManageStock'))
-          || (entity == 'coupons' && couponUpdate(storeId))
         );
     }
 
