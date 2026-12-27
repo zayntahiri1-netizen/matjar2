@@ -64,50 +64,6 @@ export function viewOf(L: Lists, shopId: string | null): Snapshot | null {
   };
 }
 
-/**
- * What the dashboard shows: one shop, several, or every open shop added up — and, with `staffId`,
- * only what one seller did (his sales and their lines, his purchases, payments, expenses, shifts).
- * Several shops become one snapshot whose shop record adds up their opening cash and bank, so the
- * capital equation is the sum of theirs. A seller's view keeps the shops' products, customers and
- * suppliers as they are (stock and debts belong to the shop, not to whoever sold).
- */
-export function scopeOf(L: Lists, shopIds: string[] | null, staffId?: string | null): Snapshot | null {
-  const known = (shopIds ?? []).filter((id) => L.shops.some((x) => x.id === id));
-  const ids = known.length ? known : activeShops(L).map((x) => x.id);
-  let snap: Snapshot | null;
-  if (ids.length <= 1) snap = viewOf(L, ids[0] ?? null);
-  else {
-    const views = ids.map((id) => viewOf(L, id)).filter((v): v is Snapshot => Boolean(v));
-    if (!views.length) return null;
-    const all = <K extends Exclude<keyof Lists, "shops">>(k: K) => views.flatMap((v) => v[k] as unknown as unknown[]) as unknown as Lists[K];
-    const add = (f: (x: Shop) => number) => Math.round(views.reduce((a, v) => a + (f(v.shop) || 0), 0) * 100) / 100;
-    const seen = new Set<string>();
-    snap = {
-      shops: L.shops,
-      shop: { ...views[0].shop, openingCash: add((x) => x.openingCash), bankCash: add((x) => x.bankCash) },
-      // the owner's staff row is in every shop's view: once is enough
-      staff: all("staff").filter((x) => (seen.has(x.id) ? false : (seen.add(x.id), true))),
-      categories: all("categories"), products: all("products"), customers: all("customers"), suppliers: all("suppliers"),
-      sales: all("sales"), saleItems: all("saleItems"), purchases: all("purchases"), purchaseItems: all("purchaseItems"),
-      payments: all("payments"), expenses: all("expenses"), shifts: all("shifts"), audit: all("audit"), coupons: all("coupons"),
-    };
-  }
-  if (!snap || !staffId) return snap;
-  const sales = snap.sales.filter((x) => x.staffId === staffId);
-  const saleIds = new Set(sales.map((x) => x.id));
-  const purchases = snap.purchases.filter((x) => x.staffId === staffId);
-  const purchaseIds = new Set(purchases.map((x) => x.id));
-  return {
-    ...snap,
-    sales, saleItems: snap.saleItems.filter((x) => saleIds.has(x.saleId)),
-    purchases, purchaseItems: snap.purchaseItems.filter((x) => purchaseIds.has(x.purchaseId)),
-    payments: snap.payments.filter((x) => x.staffId === staffId),
-    expenses: snap.expenses.filter((x) => x.staffId === staffId),
-    shifts: snap.shifts.filter((x) => x.staffId === staffId),
-    audit: snap.audit.filter((x) => x.staffId === staffId),
-  };
-}
-
 /** The shop whose catalogue a shop uses (itself when independent). */
 export function catalogSource(L: Pick<Lists, "shops">, shopId: string): string {
   const s = L.shops.find((x) => x.id === shopId);

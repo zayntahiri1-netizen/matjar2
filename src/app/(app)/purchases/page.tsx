@@ -14,7 +14,6 @@ import { FAMILIES, UNITS, unitSymbol } from "@/lib/units";
 import { DepartmentSelect, useDepartmentName } from "@/components/Departments";
 import { invoiceDepartment, isRealDepartment, startDepartment } from "@/lib/departments";
 import { MIXED_DEPARTMENTS, type CartLine, type Product, type Supplier } from "@/lib/types";
-import { staffLabel } from "@/lib/seller";
 
 export default function PurchasesPage() {
   const { t, money, num, pct, date } = useI18n();
@@ -91,7 +90,7 @@ export default function PurchasesPage() {
                             {p.categoryId ? <Badge tone={p.categoryId === MIXED_DEPARTMENTS ? "indigo" : "slate"}>{deptName(p.categoryId)}</Badge> : null}
                           </span>
                           <span className="tnum block text-[10.5px] font-bold text-ink-400">
-                            {date(p.createdAt, "datetime")} · {items.length} {t("pur.items")} · {staffLabel(p.staffName, t("wk.owner"))} · {p.device ?? ""}
+                            {date(p.createdAt, "datetime")} · {items.length} {t("pur.items")} · {p.staffName ?? ""} · {p.device ?? ""}
                           </span>
                         </span>
                         <span className="shrink-0 text-end">

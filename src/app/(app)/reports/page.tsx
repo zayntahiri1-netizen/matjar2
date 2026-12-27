@@ -14,7 +14,6 @@ import { isAdHoc } from "@/lib/cart";
 import { sum2 } from "@/lib/money";
 import { SummaryPanel } from "@/components/Summary";
 import { printNow } from "@/lib/print";
-import { staffLabel } from "@/lib/seller";
 
 type Preset = "today" | "week" | "month" | "year" | "custom";
 
@@ -306,7 +305,7 @@ export default function ReportsPage() {
               <tbody>
                 {data.staff.map((s) => (
                   <tr key={s.id}>
-                    <TD><span className="flex items-center gap-2"><span className="text-base">{s.emoji ?? "👤"}</span><span className="text-[12px] font-extrabold">{staffLabel(s.name, t("wk.owner"))}</span></span></TD>
+                    <TD><span className="flex items-center gap-2"><span className="text-base">{s.emoji ?? "👤"}</span><span className="text-[12px] font-extrabold">{s.name}</span></span></TD>
                     <TD align="end" className="tnum text-[12px] font-extrabold text-emerald-600">{money(s.soldCash + s.soldCard)}</TD>
                     <TD align="end" className="tnum text-[12px] font-extrabold text-amber-600">{money(s.soldCredit)}</TD>
                     <TD align="end" className="tnum text-[12px]">{num(s.invoices, 0)}</TD>

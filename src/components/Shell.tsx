@@ -18,7 +18,6 @@ import { CommandPalette } from "./CommandPalette";
 import { Icon, type IconName } from "./Icon";
 import { Logo, Wordmark } from "./Logo";
 import { Badge, Button, IconButton, Modal, Segmented, Sheet, cx } from "./ui";
-import { staffLabel } from "@/lib/seller";
 
 /** `perm`: a worker sees the page only with that permission; `owner`: never for workers. */
 type NavItem = { href: string; key: string; icon: IconName; tone?: string; perm?: keyof Perms; owner?: boolean; platform?: boolean };
@@ -86,7 +85,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
     [snap, currentStaffId, session],
   );
   const who = session?.kind === "worker" ? { name: session.member.name, role: session.member.role, emoji: staff?.emoji ?? "🧑‍💼", color: staff?.color ?? "#0ea5a4" }
-    : staff ? { name: staffLabel(staff.name, t("wk.owner")), role: staff.role, emoji: staff.emoji ?? "👤", color: staff.color } : null;
+    : staff ? { name: staff.name, role: staff.role, emoji: staff.emoji ?? "👤", color: staff.color } : null;
   const isPos = path === "/pos";
 
   const statusPill = (

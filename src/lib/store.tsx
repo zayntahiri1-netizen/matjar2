@@ -1414,7 +1414,7 @@ export function StoreProvider({ children, remote: remoteFactory, memberSource }:
       if (staff.length) fresh.staff = staff;
       const owner = fresh.staff.find((x) => x.role === "owner" && x.shopId === home.id) ?? fresh.staff[0];
       fresh.audit = [{
-        id: uid("aud"), shopId: home.id, staffId: owner?.id ?? null, staffName: owner?.name ?? "صاحب المحل", action: "delete", entity: "shops",
+        id: uid("aud"), shopId: home.id, staffId: owner?.id ?? null, staffName: owner?.name ?? "المالك", action: "delete", entity: "shops",
         entityId: null, summary: "مسح كل البيانات والبدء بمتجر فارغ (بقيت المحلات وحسابات البائعين)", device, at, by: sessionRef.current?.uid ?? null,
       } as Lists["audit"][number]];
       engine.replaceAll(fresh);

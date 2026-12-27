@@ -10,7 +10,6 @@ import { InvoiceSheet } from "@/components/InvoiceSheet";
 import { inRange, kpis, rangeFor, toCSV } from "@/lib/metrics";
 import { download } from "@/lib/download";
 import { unitSymbol } from "@/lib/units";
-import { staffLabel } from "@/lib/seller";
 
 export default function SalesPage() {
   const { t, money, num, pct, date } = useI18n();
@@ -58,7 +57,7 @@ export default function SalesPage() {
               onClick={() => {
                 download(`tahiro-sales-${preset}.csv`, toCSV([
                   ["ref", "date", "customer", "staff", "items", "subtotal", "discount", "tax", "total", "cash", "card", "credit", "status", "device"],
-                  ...rows.map((s) => [s.ref, s.createdAt, s.customerName ?? "", staffLabel(s.staffName, t("wk.owner")), snap.saleItems.filter((i) => i.saleId === s.id).length, s.subtotal, s.discount, s.tax, s.total, s.paidCash, s.paidCard, s.paidCredit, s.status, s.device ?? ""]),
+                  ...rows.map((s) => [s.ref, s.createdAt, s.customerName ?? "", s.staffName ?? "", snap.saleItems.filter((i) => i.saleId === s.id).length, s.subtotal, s.discount, s.tax, s.total, s.paidCash, s.paidCard, s.paidCredit, s.status, s.device ?? ""]),
                 ]));
                 notify(t("rep.export"));
               }}>{t("rep.export")}</Button>
@@ -90,7 +89,7 @@ export default function SalesPage() {
             </Select>
             <Select className="h-9 w-auto text-[11.5px]" value={staffId} onChange={(e) => setStaffId(e.target.value)}>
               <option value="all">{t("common.staff")}: {t("common.all")}</option>
-              {snap.staff.map((s) => <option key={s.id} value={s.id}>{staffLabel(s.name, t("wk.owner"))}</option>)}
+              {snap.staff.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
             </Select>
             <Select className="h-9 w-auto text-[11.5px]" value={method} onChange={(e) => setMethod(e.target.value)}>
               <option value="all">{t("pos.method")}: {t("common.all")}</option>
@@ -128,7 +127,7 @@ export default function SalesPage() {
                         <span className="ms-1 text-ink-400">{DEVICE_ICON[s.device ?? ""] ?? ""}</span>
                       </TD>
                       <TD className="max-w-40 truncate text-[11.5px] font-bold">{s.customerName ?? <span className="text-ink-400">{t("pos.walkIn")}</span>}</TD>
-                      <TD className="max-w-36 truncate text-[11.5px] font-bold text-ink-500">{staffLabel(s.staffName, t("wk.owner")) || "—"}</TD>
+                      <TD className="max-w-36 truncate text-[11.5px] font-bold text-ink-500">{s.staffName ?? "—"}</TD>
                       <TD align="center">
                         <span className="tnum text-[11.5px] font-extrabold">{items.length}</span>
                         <span className="block max-w-40 truncate text-[9.5px] font-bold text-ink-400">{items.slice(0, 2).map((i) => `${i.name} ${num(i.displayQty, 1)}${unitSymbol(i.unit)}`).join(" · ")}</span>

@@ -15,7 +15,6 @@ import { Receipt, receiptSize, receiptWeight, type ReceiptItem, type ReceiptSale
 import { cleanTiers, expiryDay, localDay, ruleDays, tierFor } from "@/lib/coupons";
 import { decimalInput, round2, sum2 } from "@/lib/money";
 import { nativePrint } from "@/lib/native";
-import { OwnerNameField } from "@/components/AccountMenu";
 import type { CouponRule, Shop } from "@/lib/types";
 
 type TierDraft = { minSpend: string; kind: "pct" | "amount"; value: string; maxDiscount: string; minNext: string };
@@ -48,7 +47,7 @@ export default function InvoiceSettingsPage() {
 
 function InvoiceSettings({ shop }: { shop: Shop }) {
   const { t, money, date, num } = useI18n();
-  const { snap, upsert, notify, currentStaffId } = useStore();
+  const { snap, upsert, notify } = useStore();
   const [text, setText] = useState<Record<TextField, string>>(() =>
     Object.fromEntries(TEXT_FIELDS.map((f) => [f, String(shop[f] ?? "")])) as Record<TextField, string>);
   const [enabled, setEnabled] = useState(Boolean(shop.coupons?.enabled));
@@ -98,7 +97,7 @@ function InvoiceSettings({ shop }: { shop: Shop }) {
   // the sample invoice is dated when the page opens
   const [at] = useState(() => new Date().toISOString());
   const sampleSale: ReceiptSale = {
-    id: "sample", ref: "INV-00593", createdAt: at, customerName: null, staffId: currentStaffId, staffName: null, subtotal: sample.total, discount: 0,
+    id: "sample", ref: "INV-00593", createdAt: at, customerName: null, staffName: null, subtotal: sample.total, discount: 0,
     total: sample.total, tax: 0, tendered: sample.total, paidCash: sample.total, paidCard: 0, paidCredit: 0, device: null,
   };
   const sampleCoupon = rule.enabled && tier ? {
@@ -121,14 +120,6 @@ function InvoiceSettings({ shop }: { shop: Shop }) {
   return (
     <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_380px]">
       <div className="space-y-3">
-        <SectionCard icon="user" title={t("rcp.sellerTitle")} sub={t("rcp.sellerSub")}>
-          <div className="space-y-3">
-            <Toggle checked={shop.receiptSeller !== false} onChange={(v) => save({ receiptSeller: v }, `اسم البائع في الفاتورة: ${v ? "يُطبع" : "لا يُطبع"}`)}
-              label={t("rcp.sellerToggle")} hint={t("rcp.sellerToggleHint")} />
-            {shop.receiptSeller !== false ? <OwnerNameField key={currentStaffId ?? "none"} /> : null}
-          </div>
-        </SectionCard>
-
         <SectionCard icon="edit" title={t("rcp.texts")} sub={t("rcp.textsSub")}>
           <div className="space-y-3">
             <div className="grid gap-3 sm:grid-cols-2">

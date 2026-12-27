@@ -8,15 +8,13 @@
  */
 import React from "react";
 import { useI18n } from "@/lib/i18n";
-import { useStore } from "@/lib/store";
-import { sellerLine } from "@/lib/seller";
 import { unitSymbol } from "@/lib/units";
 import { Barcode } from "@/components/Barcode";
 import { cx } from "@/components/ui";
 import type { Coupon, ReceiptSize, ReceiptWeight, Sale, SaleItem, Shop } from "@/lib/types";
 
 export type ReceiptSale = Pick<Sale,
-  "id" | "ref" | "createdAt" | "customerName" | "staffId" | "staffName" | "subtotal" | "discount" | "total" | "tax"
+  "id" | "ref" | "createdAt" | "customerName" | "staffName" | "subtotal" | "discount" | "total" | "tax"
   | "tendered" | "paidCash" | "paidCard" | "paidCredit" | "device"> & { couponCode?: string | null };
 export type ReceiptItem = Pick<SaleItem, "id" | "name" | "displayQty" | "unit" | "price" | "discount" | "total"> & { variant?: string | null };
 
@@ -49,11 +47,7 @@ export function Receipt({ shop, sale, items, change = 0, toDebt = 0, coupon, wid
   sample?: boolean;
 }) {
   const { t, money, date, num } = useI18n();
-  const { lists, snap } = useStore();
   const couponLines = useCouponLines();
-  // the seller's name as it is now (a renamed seller shows his new name on reprints too)
-  const sellerRow = sale.staffId ? (lists?.staff ?? snap?.staff ?? []).find((x) => x.id === sale.staffId) : undefined;
-  const seller = shop.receiptSeller === false ? null : sellerLine(sellerRow?.name ?? sale.staffName);
   /** a unit price below one dirham keeps its decimals (0.045 / g) */
   const unitPrice = (v: number) => (Math.abs(v * 100 - Math.round(v * 100)) > 1e-9 ? `${num(v, 4)}` : money(v));
   const cp = coupon ? couponLines(coupon) : null;
@@ -73,7 +67,7 @@ export function Receipt({ shop, sale, items, change = 0, toDebt = 0, coupon, wid
         <p>{t("common.ref")}: {sale.ref}</p>
         <p>{date(sale.createdAt, "datetime")}</p>
         <p>{t("pos.customer")}: {sale.customerName ?? t("pos.walkIn")}</p>
-        {seller ? <p>{t("pos.seller")}: {seller}</p> : null}
+        {sale.staffName ? <p>{t("pos.seller")}: {sale.staffName}</p> : null}
         <div className="rcp-line my-1.5" />
         {items.map((l) => (
           <div key={l.id} className="mb-1">

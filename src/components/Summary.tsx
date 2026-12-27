@@ -16,7 +16,6 @@ import { viewOf } from "@/lib/shops";
 import type { Snapshot } from "@/lib/types";
 import { SectionCard } from "./Page";
 import { Icon, Segmented, Select, TD, TH, TableWrap, cx } from "./ui";
-import { staffLabel } from "@/lib/seller";
 
 const PERIODS: Period[] = ["today", "thisWeek", "thisMonth"];
 /** scope: this shop, another shop's id, or every shop */
@@ -37,35 +36,26 @@ function add(a: PeriodSummary, b: PeriodSummary): PeriodSummary {
   };
 }
 
-export function SummaryPanel({ className, compact, views: given, staffId }: {
-  className?: string; compact?: boolean;
-  /** the dashboard decides which shops (each its own line when several) and which seller: the panel then has no pickers */
-  views?: Snapshot[]; staffId?: string | null;
-}) {
+export function SummaryPanel({ className, compact }: { className?: string; compact?: boolean }) {
   const { t, money, num } = useI18n();
   const { snap, lists, shops, isOwner, session } = useStore();
   const [scope, setScope] = useState<string>(HERE);
-  const [whoPicked, setWho] = useState<string>("");
+  const [who, setWho] = useState<string>("");
   // on a phone one period at a time (three columns of amounts do not fit); the shops table always shows one
   const [period, setPeriod] = useState<Period>("today");
 
-  const controlled = Boolean(given?.length);
   const many = isOwner && Boolean(lists) && shops.length > 1;
-  const pick = controlled
-    ? (given!.length > 1 ? ALL : given![0].shop.id)
-    : many && scope !== HERE && (scope === ALL || shops.some((s) => s.id === scope)) ? scope : HERE;
-  const who = controlled ? staffId ?? "" : whoPicked;
+  const pick = many && scope !== HERE && (scope === ALL || shops.some((s) => s.id === scope)) ? scope : HERE;
 
   const views: Snapshot[] = useMemo(() => {
     if (!snap) return [];
-    if (given?.length) return given;
     if (pick === ALL && lists) return shops.map((s) => viewOf(lists, s.id)).filter((v): v is Snapshot => Boolean(v));
     if (pick !== HERE && lists && pick !== snap.shop.id) {
       const v = viewOf(lists, pick);
       return v ? [v] : [snap];
     }
     return [snap];
-  }, [snap, lists, shops, pick, given]);
+  }, [snap, lists, shops, pick]);
 
   const people = useMemo(() => {
     if (!snap || !isOwner) return [];
@@ -188,7 +178,7 @@ export function SummaryPanel({ className, compact, views: given, staffId }: {
     <SectionCard icon="chart" className={className}
       title={mine ? t("sum.mine") : t("sum.title")}
       sub={mine ? t("sum.mineSub") : shownName}
-      action={isOwner && !controlled ? (
+      action={isOwner ? (
         <div className="flex flex-wrap items-center gap-1.5">
           {many ? (
             <Select className="h-8 w-auto py-0 text-[11px]" value={pick === snap.shop.id ? HERE : pick} onChange={(e) => setScope(e.target.value)} aria-label={t("shops.shop")}>
@@ -200,7 +190,7 @@ export function SummaryPanel({ className, compact, views: given, staffId }: {
           {people.length ? (
             <Select className="h-8 w-auto py-0 text-[11px]" value={who} onChange={(e) => setWho(e.target.value)} aria-label={t("pos.seller")}>
               <option value="">{t("sum.everyone")}</option>
-              {people.map((p) => <option key={p.id} value={p.id}>{staffLabel(p.name, t("wk.owner"))}</option>)}
+              {people.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
             </Select>
           ) : null}
         </div>

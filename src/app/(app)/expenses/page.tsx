@@ -8,7 +8,6 @@ import { PageBody, PageHead, SectionCard } from "@/components/Page";
 import { Badge, Button, Card, EmptyState, Field, Icon, Input, Modal, Progress, Select, TD, TH, TableWrap, cx } from "@/components/ui";
 import { Donut } from "@/components/charts";
 import { rangeFor } from "@/lib/metrics";
-import { staffLabel } from "@/lib/seller";
 
 const CATS = [
   { id: "rent", emoji: "🏠", key: "exp.rent", color: "#6366f1" },
@@ -88,7 +87,7 @@ export default function ExpensesPage() {
                         <TD><span className="flex items-center gap-1.5 text-[12px] font-extrabold">{c.emoji} {t(c.key)}</span></TD>
                         <TD><Badge tone={e.method === "cash" ? "mint" : "indigo"}>{e.method === "cash" ? t("kpi.drawer") : t("led.bank")}</Badge></TD>
                         <TD className="max-w-52 truncate text-[11.5px] font-bold text-ink-500">{e.note ?? "—"}</TD>
-                        <TD className="text-[11.5px] font-bold text-ink-500">{staffLabel(snap.staff.find((s) => s.id === e.staffId)?.name, t("wk.owner")) || "—"}</TD>
+                        <TD className="text-[11.5px] font-bold text-ink-500">{snap.staff.find((s) => s.id === e.staffId)?.name ?? "—"}</TD>
                         <TD align="end" className="tnum text-[12.5px] font-extrabold text-rose-600">{money(e.amount)}</TD>
                         <TD align="center">
                           {can("canDelete") ? <Button size="xs" variant="ghost" icon="trash" onClick={() => { if (confirm(t("common.confirmDelete"))) { remove("expenses", e.id, `حذف مصروف ${e.amount}`); notify(t("common.delete"), "warn"); } }} /> : null}
