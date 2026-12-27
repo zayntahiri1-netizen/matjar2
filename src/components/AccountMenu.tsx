@@ -11,6 +11,31 @@ import { useI18n } from "@/lib/i18n";
 import { useStore } from "@/lib/store";
 import { Badge, Button, Field, Icon, Input, Modal, Sheet, cx } from "./ui";
 import { AddShopFlow } from "./SettingsShops";
+import { sellerLine, staffLabel } from "@/lib/seller";
+
+/**
+ * The owner's own name on his invoices ("Seller: Ahmed"): his staff row, saved when the field is left.
+ * Left empty, his invoices print no seller line (never the word "owner").
+ */
+export function OwnerNameField({ className }: { className?: string }) {
+  const { t } = useI18n();
+  const { snap, lists, currentStaffId, upsert, notify, isOwner } = useStore();
+  const row = (lists?.staff ?? snap?.staff ?? []).find((x) => x.id === currentStaffId);
+  const [name, setName] = useState(() => sellerLine(row?.name) ?? "");
+  if (!isOwner || !row) return null;
+  const save = () => {
+    const v = name.trim();
+    if (v === (sellerLine(row.name) ?? "")) return;
+    upsert("staff", { ...row, name: v || t("staff.owner") } as unknown as Record<string, unknown>, `اسم صاحب المحل على الفواتير: ${v || "—"}`);
+    notify(t("set.saved"));
+  };
+  return (
+    <Field className={className} label={t("rcp.myName")} hint={t("rcp.myNameHint")}>
+      <Input value={name} placeholder={t("rcp.myNamePh")} onChange={(e) => setName(e.target.value)} onBlur={save}
+        onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }} />
+    </Field>
+  );
+}
 
 /** Sign-out button with the "changes not sent yet" question. */
 export function SignOutButton({ block = true, size = "md" }: { block?: boolean; size?: "sm" | "md" | "lg" }) {
@@ -135,7 +160,7 @@ export function SwitchAccount({ open, onClose }: { open: boolean; onClose: () =>
                   <button key={s.id} type="button" onClick={() => setUsername(s.username ?? "")}
                     className={cx("inline-flex max-w-full items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-[11.5px] font-extrabold transition",
                       username === s.username ? "border-brand-500 bg-brand-50 text-brand-800 dark:bg-brand-500/10 dark:text-brand-200" : "border-ink-200 text-ink-700 hover:border-brand-400 dark:border-white/10 dark:text-ink-200")}>
-                    <span>{s.emoji ?? "🧑"}</span><span className="truncate">{s.name}</span>
+                    <span>{s.emoji ?? "🧑"}</span><span className="truncate">{staffLabel(s.name, t("wk.owner"))}</span>
                     {lists && lists.shops.length > 1 ? <span className="truncate text-[10px] font-bold text-ink-400">· {shopName(s.shopId)}</span> : null}
                   </button>
                 ))}
@@ -176,7 +201,7 @@ export function AccountSheet({ open, onClose, onSwitch }: { open: boolean; onClo
           <div className="flex items-center gap-3">
             <span className="grid size-12 shrink-0 place-items-center rounded-2xl bg-ink-100 text-2xl dark:bg-white/10">{worker ? "🧑‍💼" : "👑"}</span>
             <div className="min-w-0 flex-1">
-              <p className="truncate text-[15px] font-extrabold text-ink-900 dark:text-white">{worker ? worker.name : t("wk.owner")}</p>
+              <p className="truncate text-[15px] font-extrabold text-ink-900 dark:text-white">{worker ? worker.name : sellerLine(staff?.name) ?? t("wk.owner")}</p>
               <p dir="ltr" className="truncate text-start text-[12px] font-bold text-ink-400">{worker ? `@${account?.username ?? worker.username}` : account?.email ?? "—"}</p>
             </div>
             <Badge tone={worker ? "teal" : "ink"}>{worker ? t(`staff.${worker.role}`) : t("staff.owner")}</Badge>
@@ -188,9 +213,10 @@ export function AccountSheet({ open, onClose, onSwitch }: { open: boolean; onClo
             </div>
             <div className="rounded-xl bg-ink-50 p-2 dark:bg-white/5">
               <p className="text-ink-400">{isOwner ? t("pos.seller") : t("wk.unsentShort")}</p>
-              <p className="truncate font-extrabold text-ink-800 dark:text-ink-100">{isOwner ? staff?.name ?? "—" : pending.length}</p>
+              <p className="truncate font-extrabold text-ink-800 dark:text-ink-100">{isOwner ? sellerLine(staff?.name) ?? "—" : pending.length}</p>
             </div>
           </div>
+          {isOwner ? <OwnerNameField key={staff?.id ?? "none"} className="mt-3" /> : null}
         </div>
 
         <Button variant="outline" block icon="users" onClick={() => { onClose(); onSwitch(); }}>{t("wk.switchTitle")}</Button>

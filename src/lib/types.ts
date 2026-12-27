@@ -40,6 +40,8 @@ export type Shop = typeof shops.$inferSelect & {
   /** how thick and how big the invoice text prints (Settings → Invoice); bold and medium when not set */
   receiptWeight?: ReceiptWeight | null;
   receiptSize?: ReceiptSize | null;
+  /** print "Seller: …" on invoices (on when not set) */
+  receiptSeller?: boolean | null;
 };
 export type ReceiptWeight = "normal" | "bold" | "heavy";
 export type ReceiptSize = "s" | "m" | "l";

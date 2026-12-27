@@ -10,6 +10,7 @@ import { isAdHoc } from "@/lib/cart";
 import { localDay } from "@/lib/coupons";
 import { Receipt, useCouponLines } from "./Receipt";
 import { nativePrint, nativeShare } from "@/lib/native";
+import { staffLabel } from "@/lib/seller";
 
 /**
  * Invoice drill-down: items, tender breakdown, reprint, share,
@@ -57,7 +58,7 @@ export function InvoiceSheet({ saleId, onClose }: { saleId: string | null; onClo
   const text = [
     `${snap.shop.name} — ${sale.ref}${isNegative ? ` (${t("ret.items")})` : ""}`,
     paper && snap.shop.receiptTitle?.trim() ? snap.shop.receiptTitle.trim() : "",
-    `${date(sale.createdAt, "datetime")} · ${sale.staffName ?? ""}`,
+    `${date(sale.createdAt, "datetime")} · ${staffLabel(sale.staffName, t("wk.owner"))}`,
     `${t("pos.customer")}: ${sale.customerName ?? t("pos.walkIn")}`,
     "—".repeat(14),
     ...items.map((i) => `${i.name} × ${num(Math.abs(i.displayQty), 2)} ${unitSymbol(i.unit)} = ${money(Math.abs(i.total))}`),
@@ -82,7 +83,7 @@ export function InvoiceSheet({ saleId, onClose }: { saleId: string | null; onClo
 
   return (
     <Sheet open onClose={onClose} wide title={`${sale.ref} · ${money(sale.total)}`}
-      sub={`${date(sale.createdAt, "datetime")} · ${sale.customerName ?? t("pos.walkIn")} · ${sale.staffName ?? ""}`}
+      sub={`${date(sale.createdAt, "datetime")} · ${sale.customerName ?? t("pos.walkIn")} · ${staffLabel(sale.staffName, t("wk.owner"))}`}
       footer={
         returnMode ? (
           <>

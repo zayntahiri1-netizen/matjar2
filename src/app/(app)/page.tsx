@@ -5,7 +5,7 @@ import React, { useMemo, useState } from "react";
 import { useI18n } from "@/lib/i18n";
 import { useStore } from "@/lib/store";
 import { PageBody, PageHead, SectionCard } from "@/components/Page";
-import { Badge, Button, Card, EmptyState, Icon, Progress, StatTile, cx } from "@/components/ui";
+import { Badge, Button, Card, EmptyState, Icon, Progress, Select, StatTile, cx } from "@/components/ui";
 import { BarChart, Donut, RatioBar, Sparkline, TrendChart } from "@/components/charts";
 import { capital, dailySeries, deadStock, expirySoon, kpis, lowStock, monthlySeries, periodSummary, productStats, rangeFor, ratios, staffStats } from "@/lib/metrics";
 import { unitSymbol } from "@/lib/units";
@@ -13,48 +13,120 @@ import { InvoiceSheet } from "@/components/InvoiceSheet";
 import { buildAlerts, SEVERITY_TONE } from "@/lib/alerts";
 import { ZReport } from "@/components/ZReport";
 import { SummaryPanel } from "@/components/Summary";
+import { scopeOf, viewOf } from "@/lib/shops";
+import { inRange } from "@/lib/metrics";
+import { sum2 } from "@/lib/money";
+import type { Snapshot, Staff } from "@/lib/types";
+import { staffLabel } from "@/lib/seller";
+
+/** The board adds up every shop and every seller unless one is picked. The pick lasts until the app is closed: it opens on everything again. */
+const ALL = "all";
+const PICK_KEY = "tahiro.dash.v1";
+type DashPick = { shop: string; staff: string };
+function readPick(): DashPick {
+  try {
+    const v = JSON.parse(sessionStorage.getItem(PICK_KEY) || "null") as Partial<DashPick> | null;
+    return { shop: typeof v?.shop === "string" ? v.shop : ALL, staff: typeof v?.staff === "string" ? v.staff : "" };
+  } catch {
+    return { shop: ALL, staff: "" };
+  }
+}
+
+/** The sellers of a scope: the owner first, then whoever is active or sold something in it. */
+function sellersOf(v: Snapshot): Staff[] {
+  const sold = new Set(v.sales.map((x) => x.staffId).filter(Boolean) as string[]);
+  return v.staff
+    .filter((x) => x.active !== false || sold.has(x.id))
+    .sort((a, b) => Number(b.role === "owner") - Number(a.role === "owner") || a.name.localeCompare(b.name, "ar"));
+}
+
+/** Cash that came in and went out in a period (sales, debts collected / paid, purchases, expenses). */
+function cashMoves(v: Snapshot, r: { from: number; to: number; label: string }) {
+  const sales = v.sales.filter((x) => inRange(x, r));
+  const pays = v.payments.filter((x) => inRange(x, r) && x.method === "cash");
+  const income = sum2([...sales.map((x) => x.paidCash), ...pays.filter((x) => x.direction === "in").map((x) => x.amount)]);
+  const out = sum2([
+    ...v.purchases.filter((x) => inRange(x, r)).map((x) => x.paidCash),
+    ...pays.filter((x) => x.direction === "out").map((x) => x.amount),
+    ...v.expenses.filter((x) => inRange(x, r) && x.method === "cash").map((x) => x.amount),
+  ]);
+  const collected = sum2(v.payments.filter((x) => inRange(x, r) && x.direction === "in" && x.method !== "outside").map((x) => x.amount));
+  const paidOut = sum2(v.payments.filter((x) => inRange(x, r) && x.direction === "out" && x.method !== "outside").map((x) => x.amount));
+  return { income, out, net: sum2([income, -out]), collected, paidOut };
+}
 
 export default function DashboardPage() {
   const { t, money, num, pct, date } = useI18n();
-  const { snap, notify, session, can } = useStore();
+  const { snap, lists, shops, setShopId, notify, session, can } = useStore();
   const [period, setPeriod] = useState<"today" | "week" | "month">("today");
   const [chartMode, setChartMode] = useState<"daily" | "monthly">("daily");
   const [invoiceId, setInvoiceId] = useState<string | null>(null);
   const [zOpen, setZOpen] = useState(false);
 
+  /* what the board adds up: every shop and every seller, or the one picked */
+  const [pick, setPick] = useState<DashPick>(readPick);
+  const choose = (next: DashPick) => {
+    setPick(next);
+    try { sessionStorage.setItem(PICK_KEY, JSON.stringify(next)); } catch { /* private mode: this screen only */ }
+  };
+  const many = Boolean(lists) && shops.length > 1;
+  const pickShop = many && pick.shop !== ALL && shops.some((x) => x.id === pick.shop) ? pick.shop : ALL;
+  /** the shops picked, every seller: stock, debts, cash and capital */
+  const shopScope = useMemo(() => (lists ? scopeOf(lists, pickShop === ALL ? null : [pickShop]) : snap), [lists, snap, pickShop]);
+  const people = useMemo(() => (shopScope ? sellersOf(shopScope) : []), [shopScope]);
+  const pickStaff = pick.staff && people.some((x) => x.id === pick.staff) ? pick.staff : "";
+  /** the same, limited to the seller picked: what he sold, bought, collected and spent */
+  const scope = useMemo(() => (lists && pickStaff ? scopeOf(lists, pickShop === ALL ? null : [pickShop], pickStaff) : shopScope),
+    [lists, pickShop, pickStaff, shopScope]);
+  const seller = pickStaff ? people.find((x) => x.id === pickStaff) ?? null : null;
+  const shopName = (id: string | null | undefined) => shops.find((x) => x.id === id)?.name ?? "";
+  const tagShops = many && pickShop === ALL;
+  /** the summary table: one shop, or each shop for the per-shop lines */
+  const summaryViews = useMemo(() => {
+    if (!lists || !snap) return snap ? [snap] : [];
+    const ids = pickShop === ALL ? shops.map((x) => x.id) : [pickShop];
+    return ids.map((id) => viewOf(lists, id)).filter((v): v is Snapshot => Boolean(v));
+  }, [lists, snap, shops, pickShop]);
+
   const alerts = useMemo(() => {
-    if (!snap) return [];
-    return buildAlerts(snap, 0, snap.shifts.filter((x) => !x.closedAt).length).filter((a) => a.severity !== "ok");
-  }, [snap]);
+    if (!shopScope || pickStaff) return [];
+    return buildAlerts(shopScope, 0, shopScope.shifts.filter((x) => !x.closedAt).length).filter((a) => a.severity !== "ok");
+  }, [shopScope, pickStaff]);
 
   const data = useMemo(() => {
-    if (!snap) return null;
+    if (!scope || !shopScope) return null;
     const r = rangeFor(period);
     const prev = rangeFor(period === "today" ? "week" : "month");
-    const k = kpis(snap, r);
-    const kPrev = kpis(snap, { from: prev.from - (prev.to - prev.from), to: prev.from, label: "" });
+    const k = kpis(scope, r);
+    const kPrev = kpis(scope, { from: prev.from - (prev.to - prev.from), to: prev.from, label: "" });
+    const bySaleDate = [...scope.sales].sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
+    const byPayDate = [...scope.payments].sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
     return {
       r, k, kPrev,
-      flow: periodSummary(snap, r),
-      cap: capital(snap),
-      ratio: ratios(snap, r),
-      series: chartMode === "daily" ? dailySeries(snap, period === "today" ? 14 : 30) : monthlySeries(snap, 6),
-      top: productStats(snap, r).filter((s) => s.soldQty > 0).sort((a, b) => b.soldValue - a.soldValue).slice(0, 6),
-      low: lowStock(snap).slice(0, 6),
-      exp: expirySoon(snap, 30).slice(0, 5),
-      dead: deadStock(snap, 30).slice(0, 5),
-      staff: staffStats(snap, r).filter((s) => s.invoices > 0).sort((a, b) => b.soldCash + b.soldCredit - (a.soldCash + a.soldCredit)),
+      flow: periodSummary(scope, r),
+      cash: cashMoves(scope, r),
+      cap: capital(shopScope),
+      ratio: ratios(scope, r),
+      series: chartMode === "daily" ? dailySeries(scope, period === "today" ? 14 : 30) : monthlySeries(scope, 6),
+      months: monthlySeries(scope, 6),
+      profitMonth: kpis(scope, rangeFor("month")).netProfit,
+      top: productStats(scope, r).filter((s) => s.soldQty > 0).sort((a, b) => b.soldValue - a.soldValue).slice(0, 6),
+      // stock belongs to the shop, whoever sold
+      low: lowStock(shopScope).slice(0, 6),
+      exp: expirySoon(shopScope, 30).slice(0, 5),
+      dead: deadStock(shopScope, 30).slice(0, 5),
+      staff: staffStats(scope, r).filter((s) => s.invoices > 0).sort((a, b) => b.soldCash + b.soldCredit - (a.soldCash + a.soldCredit)),
       recent: [
-        ...snap.sales.slice(0, 6).map((s) => ({ id: s.id, at: s.createdAt, kind: "sale" as const, icon: "cart" as const, title: `${s.ref} · ${s.customerName ?? t("pos.walkIn")}`, value: s.total, tone: s.paidCredit > 0 ? ("amber" as const) : ("mint" as const), sub: `${s.staffName ?? ""} · ${s.status}` })),
-        ...snap.payments.slice(0, 3).map((p) => ({ id: p.id, at: p.createdAt, kind: "pay" as const, icon: "wallet" as const, title: `${p.direction === "in" ? t("led.collect") : t("led.pay")} · ${p.partyName}`, value: p.amount, tone: ("teal" as const), sub: p.method })),
+        ...bySaleDate.slice(0, 6).map((s) => ({ id: s.id, shopId: s.shopId, at: s.createdAt, kind: "sale" as const, icon: "cart" as const, title: `${s.ref} · ${s.customerName ?? t("pos.walkIn")}`, value: s.total, tone: s.paidCredit > 0 ? ("amber" as const) : ("mint" as const), sub: `${staffLabel(s.staffName, t("wk.owner"))} · ${s.status}` })),
+        ...byPayDate.slice(0, 3).map((p) => ({ id: p.id, shopId: p.shopId, at: p.createdAt, kind: "pay" as const, icon: "wallet" as const, title: `${p.direction === "in" ? t("led.collect") : t("led.pay")} · ${p.partyName}`, value: p.amount, tone: ("teal" as const), sub: p.method })),
       ].sort((a, b) => (a.at < b.at ? 1 : -1)).slice(0, 8),
     };
-  }, [snap, period, chartMode, t]);
+  }, [scope, shopScope, period, chartMode, t]);
 
   // a worker's device holds only his own invoices: his home is his own summary
   if (session?.kind === "worker" && snap) return <WorkerHome name={session.member.name} can={can} />;
 
-  if (!snap || !data) {
+  if (!snap || !data || !scope || !shopScope) {
     return (
       <div className="grid h-full place-items-center">
         <div className="w-full max-w-md space-y-3 p-6">
@@ -68,15 +140,17 @@ export default function DashboardPage() {
     );
   }
 
-  const { k, cap, ratio, series, flow } = data;
+  const { k, cap, ratio, series, flow, cash } = data;
   const periodName = t(`rep.${period}`);
-  const trendPct = data.kPrev.revenue > 0 ? ((k.revenue - data.kPrev.revenue) / data.kPrev.revenue) * 100 : 0;
+  const scopeName = [pickShop === ALL ? (many ? t("dash.allShops") : snap.shop.name) : shopName(pickShop), seller ? staffLabel(seller.name, t("wk.owner")) : null].filter(Boolean).join(" · ");
+  // no sales in the period before: no basis for a percentage, so the badge stays hidden rather than showing 0%
+  const trendPct = data.kPrev.revenue > 0 ? ((k.revenue - data.kPrev.revenue) / data.kPrev.revenue) * 100 : undefined;
 
   return (
     <div className="flex h-full flex-col">
       <PageHead
         icon="dashboard"
-        title={`${t("nav.dashboard")} · ${snap.shop.name}`}
+        title={`${t("nav.dashboard")} · ${scopeName}`}
         sub={`${date(new Date().toISOString(), "full")} · ${t("common.device")}`}
         actions={
           <>
@@ -95,13 +169,45 @@ export default function DashboardPage() {
       />
 
       <PageBody>
-        {/* KPI row: profit and cash now, then what was sold and bought in the period (total · cash · credit) */}
+        {/* what the board shows: every shop and every seller added up, or one shop, or one seller */}
+        {many || people.length > 1 ? (
+          <Card className="mb-3 flex flex-wrap items-center gap-2 p-2.5">
+            <span className="flex items-center gap-1.5 text-[12px] font-extrabold text-ink-600 dark:text-ink-200"><Icon name="filter" size={14} />{t("dash.show")}</span>
+            {many ? (
+              <div className="min-w-36 flex-1 sm:max-w-60">
+                <Select className="h-9 py-0 text-[12px] font-extrabold" value={pickShop} aria-label={t("shops.shop")}
+                  onChange={(e) => choose({ shop: e.target.value, staff: "" })}>
+                  <option value={ALL}>{t("dash.allShops")}</option>
+                  {shops.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
+                </Select>
+              </div>
+            ) : null}
+            <div className="min-w-36 flex-1 sm:max-w-60">
+              <Select className="h-9 py-0 text-[12px] font-extrabold" value={pickStaff} aria-label={t("pos.seller")}
+                onChange={(e) => choose({ shop: pickShop, staff: e.target.value })}>
+                <option value="">{t("dash.allSellers")}</option>
+                {people.map((x) => <option key={x.id} value={x.id}>{x.emoji ?? "👤"} {staffLabel(x.name, t("wk.owner"))}{tagShops && x.role !== "owner" ? ` · ${shopName(x.shopId)}` : ""}</option>)}
+              </Select>
+            </div>
+            {pickShop !== ALL || pickStaff ? (
+              <Button size="sm" variant="ghost" icon="x" onClick={() => choose({ shop: ALL, staff: "" })}>{t("dash.showAll")}</Button>
+            ) : null}
+            <span className="ms-auto hidden text-[11px] font-bold text-ink-400 sm:block">{seller ? t("dash.sellerHint", { name: staffLabel(seller.name, t("wk.owner")) }) : t("dash.allHint")}</span>
+          </Card>
+        ) : null}
+
+        {/* KPI row: profit and cash, then what was sold and bought in the period (total · cash · credit) */}
         <div className="grid grid-cols-2 gap-2.5 sm:gap-3 lg:grid-cols-3">
           <StatTile big icon="trend" tone="mint" label={period === "today" ? t("kpi.profitToday") : t("kpi.profitMonth")}
             value={money(k.netProfit)} trend={trendPct}
             sub={`${t("rep.revenue")} ${money(k.revenue)} · ${t("kpi.invoices")} ${num(k.invoices, 0)}`} />
-          <StatTile big icon="wallet" tone="teal" label={t("kpi.liquidity")} value={money(cap.liquidity)}
-            sub={`${t("kpi.drawer")} ${money(cap.drawer)} · ${t("kpi.bank")} ${money(cap.bank)}`} />
+          {seller ? (
+            <StatTile big icon="wallet" tone="teal" label={t("dash.cashNet")} value={money(cash.net)}
+              sub={t("dash.cashNetSub", { in: money(cash.income), out: money(cash.out) })} />
+          ) : (
+            <StatTile big icon="wallet" tone="teal" label={t("kpi.liquidity")} value={money(cap.liquidity)}
+              sub={`${t("kpi.drawer")} ${money(cap.drawer)} · ${t("kpi.bank")} ${money(cap.bank)}`} />
+          )}
           <FlowTile icon="cart" tone="sky" href="/sales"
             label={period === "today" ? t("dash.salesToday") : t("dash.salesIn", { p: periodName })}
             total={flow.sales.total} count={flow.sales.invoices}
@@ -118,13 +224,24 @@ export default function DashboardPage() {
               { label: t("dash.partBank"), value: flow.purchases.bank, color: "#6366f1", optional: true },
               { label: t("dash.partCredit"), value: flow.purchases.credit, color: "#f43f5e" },
             ]} />
-          <StatTile big icon="bank" tone="indigo" label={t("kpi.capital")} value={money(cap.capital)}
-            sub={`${t("kpi.stockValue")} ${money(cap.stockValue)}`} />
-          <StatTile big icon="book" tone={cap.netDebt >= 0 ? "gold" : "rose"} label={t("kpi.netDebt")} value={money(cap.netDebt)}
-            sub={`${t("kpi.receivables")} ${money(cap.receivables)} − ${t("kpi.payables")} ${money(cap.payables)}`} />
+          {seller ? (
+            <>
+              <StatTile big icon="book" tone="gold" label={t("dash.collected")} value={money(cash.collected)}
+                sub={t("dash.collectedSub", { x: money(cash.paidOut) })} />
+              <StatTile big icon="receipt" tone="indigo" label={t("kpi.avgBasket")} value={money(k.avgBasket)}
+                sub={t("dash.avgSub", { c: num(k.customersServed, 0), n: num(k.invoices, 0) })} />
+            </>
+          ) : (
+            <>
+              <StatTile big icon="bank" tone="indigo" label={t("kpi.capital")} value={money(cap.capital)}
+                sub={`${t("kpi.stockValue")} ${money(cap.stockValue)}`} />
+              <StatTile big icon="book" tone={cap.netDebt >= 0 ? "gold" : "rose"} label={t("kpi.netDebt")} value={money(cap.netDebt)}
+                sub={`${t("kpi.receivables")} ${money(cap.receivables)} − ${t("kpi.payables")} ${money(cap.payables)}`} />
+            </>
+          )}
         </div>
 
-        <SummaryPanel className="mt-3" />
+        <SummaryPanel className="mt-3" views={summaryViews} staffId={pickStaff || null} />
 
         {/* smart alerts strip */}
         {alerts.length ? (
@@ -148,8 +265,8 @@ export default function DashboardPage() {
           </div>
         ) : null}
 
-        {/* live capital equation */}
-        <Card className="mt-3 overflow-hidden">
+        {/* live capital equation (the shops', so not shown for one seller) */}
+        {!seller ? <Card className="mt-3 overflow-hidden">
           <div className="flex flex-wrap items-center gap-2 border-b border-ink-100 px-3.5 py-2.5 dark:border-white/[0.07]">
             <Icon name="layers" size={16} className="text-brand-600" />
             <h3 className="text-[13.5px] font-extrabold text-ink-900 dark:text-white">{t("dash.equation")}</h3>
@@ -157,12 +274,12 @@ export default function DashboardPage() {
           </div>
           <div className="grid grid-cols-2 items-stretch gap-2 p-3 sm:grid-cols-5">
             <EqTile label={t("kpi.liquidity")} value={money(cap.liquidity)} detail={`${t("kpi.drawer")} ${money(cap.drawer)} + ${t("kpi.bank")} ${money(cap.bank)}`} sign="" tone="teal" icon="wallet" />
-            <EqTile label={t("kpi.stockValue")} value={money(cap.stockValue)} detail={`${snap.products.length} ${t("common.product")} · ${t("rep.revenue")} ${money(cap.retailValue)}`} sign="+" tone="indigo" icon="box" />
-            <EqTile label={t("kpi.receivables")} value={money(cap.receivables)} detail={`${snap.customers.filter((c) => c.balance > 0).length} ${t("led.customers")}`} sign="+" tone="gold" icon="users" />
-            <EqTile label={t("kpi.payables")} value={money(cap.payables)} detail={`${snap.suppliers.filter((s) => s.balance > 0).length} ${t("led.suppliers")}`} sign="−" tone="rose" icon="truck" />
+            <EqTile label={t("kpi.stockValue")} value={money(cap.stockValue)} detail={`${shopScope.products.length} ${t("common.product")} · ${t("rep.revenue")} ${money(cap.retailValue)}`} sign="+" tone="indigo" icon="box" />
+            <EqTile label={t("kpi.receivables")} value={money(cap.receivables)} detail={`${shopScope.customers.filter((c) => c.balance > 0).length} ${t("led.customers")}`} sign="+" tone="gold" icon="users" />
+            <EqTile label={t("kpi.payables")} value={money(cap.payables)} detail={`${shopScope.suppliers.filter((s) => s.balance > 0).length} ${t("led.suppliers")}`} sign="−" tone="rose" icon="truck" />
             <EqTile label={t("kpi.capital")} value={money(cap.capital)} detail={`${t("inv.margin")} ${pct(k.margin)}`} sign="=" tone="mint" icon="bank" big />
           </div>
-        </Card>
+        </Card> : null}
 
         {/* cash vs credit + safety */}
         <div className="mt-3 grid gap-3 lg:grid-cols-3">
@@ -172,8 +289,8 @@ export default function DashboardPage() {
                 <p className="mb-1.5 text-[11px] font-extrabold text-ink-500 dark:text-ink-300">{t("rep.salesByMethod")}</p>
                 <RatioBar
                   format={(v) => money(v)}
-                  markerPct={snap.shop.debtSafetyRatio}
-                  markerLabel={`${t("dash.safety")} ${snap.shop.debtSafetyRatio}%`}
+                  markerPct={scope.shop.debtSafetyRatio}
+                  markerLabel={`${t("dash.safety")} ${scope.shop.debtSafetyRatio}%`}
                   segments={[
                     { label: t("pos.cash"), value: k.cashSales, color: "#14b8a6" },
                     { label: t("pos.card"), value: k.cardSales, color: "#0ea5e9" },
@@ -278,7 +395,7 @@ export default function DashboardPage() {
               ]}
             />
             <div className="mt-3 space-y-2 border-t border-ink-100 pt-3 dark:border-white/[0.07]">
-              <MiniRow label={t("kpi.profitMonth")} value={money(kpis(snap, rangeFor("month")).netProfit)} />
+              <MiniRow label={t("kpi.profitMonth")} value={money(data.profitMonth)} />
               <MiniRow label={t("led.totalOwed")} value={money(cap.receivables)} tone="gold" />
               <MiniRow label={t("led.totalWeOwe")} value={money(cap.payables)} tone="rose" />
             </div>
@@ -304,7 +421,7 @@ export default function DashboardPage() {
                       <span className="min-w-0 flex-1">
                         <span className="block truncate text-[12.5px] font-extrabold text-ink-900 dark:text-white">{s.product.name}</span>
                         <span className="tnum block text-[10.5px] font-bold text-ink-400">
-                          {num(s.soldQty, 2)} {unitSymbol(s.product.baseUnit)} · {t("kpi.sellThrough")} {pct(s.sellThrough)} · {t("rep.grossProfit")} {money(s.profit)}
+                          {num(s.soldQty, 2)} {unitSymbol(s.product.baseUnit)} · {t("kpi.sellThrough")} {pct(s.sellThrough)} · {t("rep.grossProfit")} {money(s.profit)}{tagShops ? ` · ${shopName(s.product.shopId)}` : ""}
                         </span>
                         <Progress className="mt-1" height={5} value={(s.soldValue / max) * 100} tone={i === 0 ? "mint" : "teal"} />
                       </span>
@@ -326,7 +443,7 @@ export default function DashboardPage() {
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-[12px] font-extrabold text-ink-800 dark:text-ink-100">{p.name}</span>
                     <span className="tnum block text-[10px] font-bold text-amber-700 dark:text-amber-300">
-                      {num(p.stock, 2)} / {num(p.minStock, 0)} {unitSymbol(p.baseUnit)}
+                      {num(p.stock, 2)} / {num(p.minStock, 0)} {unitSymbol(p.baseUnit)}{tagShops ? ` · ${shopName(p.shopId)}` : ""}
                     </span>
                   </span>
                   <Badge tone="amber">{t("inv.lowStock")}</Badge>
@@ -345,7 +462,7 @@ export default function DashboardPage() {
                   <span className="text-lg">{e.product.emoji}</span>
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-[12px] font-extrabold">{e.product.name}</span>
-                    <span className="tnum block text-[10px] font-bold text-ink-400">{date(e.product.expiryDate ?? "")}</span>
+                    <span className="tnum block text-[10px] font-bold text-ink-400">{date(e.product.expiryDate ?? "")}{tagShops ? ` · ${shopName(e.product.shopId)}` : ""}</span>
                   </span>
                   <Badge tone={e.daysLeft < 0 ? "rose" : e.daysLeft < 10 ? "amber" : "slate"}>
                     {e.daysLeft < 0 ? t("inv.expired") : `${num(e.daysLeft, 0)} ${t("common.days")}`}
@@ -363,7 +480,7 @@ export default function DashboardPage() {
                   <span className="text-lg">{d.product.emoji}</span>
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-[12px] font-extrabold">{d.product.name}</span>
-                    <span className="tnum block text-[10px] font-bold text-ink-400">{num(d.product.stock, 2)} {unitSymbol(d.product.baseUnit)}</span>
+                    <span className="tnum block text-[10px] font-bold text-ink-400">{num(d.product.stock, 2)} {unitSymbol(d.product.baseUnit)}{tagShops ? ` · ${shopName(d.product.shopId)}` : ""}</span>
                   </span>
                   <span className="tnum text-[11.5px] font-extrabold text-rose-600">{money(d.stockValue)}</span>
                 </div>
@@ -379,7 +496,7 @@ export default function DashboardPage() {
                 <div key={s.id} className="flex items-center gap-2">
                   <span className="grid size-8 shrink-0 place-items-center rounded-xl text-base" style={{ background: `${s.color}22` }}>{s.emoji ?? "👤"}</span>
                   <span className="min-w-0 flex-1">
-                    <span className="block truncate text-[12px] font-extrabold">{s.name}</span>
+                    <span className="block truncate text-[12px] font-extrabold">{staffLabel(s.name, t("wk.owner"))}</span>
                     <span className="tnum block text-[10px] font-bold text-ink-400">
                       {num(s.invoices, 0)} {t("kpi.invoices")} · {t("pos.credit")} {pct(s.soldCredit / Math.max(1, s.soldCash + s.soldCard + s.soldCredit))}
                     </span>
@@ -397,7 +514,11 @@ export default function DashboardPage() {
             action={<Link href="/audit" className="text-[11px] font-extrabold text-brand-600 hover:underline">{t("dash.viewAll")}</Link>}>
             <div className="divide-y divide-ink-100 dark:divide-white/[0.06]">
               {data.recent.map((r) => (
-                <button key={r.id} onClick={() => r.kind === "sale" && setInvoiceId(r.id)}
+                <button key={r.id} onClick={() => {
+                  if (r.kind !== "sale") return;
+                  if (r.shopId && r.shopId !== snap.shop.id) setShopId(r.shopId);
+                  setInvoiceId(r.id);
+                }}
                   className={cx("flex w-full items-center gap-2.5 py-2 text-start transition", r.kind === "sale" && "hover:bg-brand-50/60 dark:hover:bg-white/[0.03] rounded-xl px-1 -mx-1")}>
                   <span className={cx("grid size-8 shrink-0 place-items-center rounded-xl",
                     r.tone === "mint" ? "bg-emerald-50 text-emerald-600 dark:bg-emerald-500/15" :
@@ -406,7 +527,7 @@ export default function DashboardPage() {
                   </span>
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-[12.5px] font-extrabold text-ink-900 dark:text-white">{r.title}</span>
-                    <span className="block truncate text-[10.5px] font-bold text-ink-400">{r.sub} · {date(r.at, "datetime")}</span>
+                    <span className="block truncate text-[10.5px] font-bold text-ink-400">{r.sub} · {date(r.at, "datetime")}{tagShops ? ` · ${shopName(r.shopId)}` : ""}</span>
                   </span>
                   <span className="tnum shrink-0 text-[12.5px] font-extrabold">{money(r.value)}</span>
                   {r.kind === "sale" ? <Icon name="chevronLeft" size={14} className="shrink-0 text-ink-300 rtl:rotate-0 ltr:rotate-180" /> : null}
@@ -417,8 +538,8 @@ export default function DashboardPage() {
 
           <SectionCard icon="chart" title={t("rep.monthly")} sub={t("rep.revenue")}>
             <BarChart
-              items={monthlySeries(snap, 6).map((m) => ({ label: m.label, value: m.sales }))}
-              compare={monthlySeries(snap, 6).map((m) => m.purchases)}
+              items={data.months.map((m) => ({ label: m.label, value: m.sales }))}
+              compare={data.months.map((m) => m.purchases)}
               compareLabel={t("nav.purchases")}
               format={(v) => money(v)}
               height={170}

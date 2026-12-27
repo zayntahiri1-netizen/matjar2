@@ -15,6 +15,7 @@ import type { Perms } from "@/db/schema";
 import type { Shift, Staff } from "@/lib/types";
 import { ZReport } from "@/components/ZReport";
 import { CASHIER_PERMS, MANAGER_PERMS, OWNER_PERMS } from "@/lib/seed-perms";
+import { staffLabel } from "@/lib/seller";
 
 const PERM_KEYS: { key: keyof Perms; label: string }[] = [
   { key: "seeCost", label: "staff.seeCost" },
@@ -80,7 +81,7 @@ export default function StaffPage() {
                   <span className="grid size-12 shrink-0 place-items-center rounded-2xl text-2xl" style={{ background: `${member.color}22` }}>{member.emoji ?? "👤"}</span>
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <p className="truncate text-[14px] font-extrabold text-ink-900 dark:text-white">{s.name}</p>
+                      <p className="truncate text-[14px] font-extrabold text-ink-900 dark:text-white">{staffLabel(s.name, t("wk.owner"))}</p>
                       <Badge tone={member.role === "owner" ? "ink" : member.role === "manager" ? "indigo" : "teal"}>{t(`staff.${member.role}`)}</Badge>
                       {member.id === currentStaffId ? <Badge tone="mint" icon="check">{t("staff.active")}</Badge> : null}
                       {!member.perms.seeCost ? <Badge tone="slate" icon="eyeOff">{t("staff.seeCost").replace("See ", "")}</Badge> : null}
@@ -201,7 +202,7 @@ export default function StaffPage() {
               <tbody>
                 {closed.slice(0, 25).map((s) => (
                   <tr key={s.id}>
-                    <TD className="text-[12px] font-extrabold">{s.staffName}</TD>
+                    <TD className="text-[12px] font-extrabold">{staffLabel(s.staffName, t("wk.owner"))}</TD>
                     <TD className="tnum text-[11px] font-bold text-ink-500">{date(s.openedAt, "datetime")} → {s.closedAt ? date(s.closedAt, "time") : "…"}</TD>
                     <TD align="end" className="tnum text-[11.5px]">{money(s.openingCash)}</TD>
                     <TD align="end" className="tnum text-[11.5px]">{money(s.expectedCash)}</TD>
@@ -355,7 +356,7 @@ function ShiftModal({ staffId, shift, onClose, onOpen, onClose2 }: {
   const variance = exp ? actualNum - exp.expected : 0;
 
   return (
-    <Modal open onClose={onClose} size="sm" icon="clock" title={shift ? t("staff.closeShift") : t("staff.openShift")} sub={staff.name}
+    <Modal open onClose={onClose} size="sm" icon="clock" title={shift ? t("staff.closeShift") : t("staff.openShift")} sub={staffLabel(staff.name, t("wk.owner"))}
       footer={
         shift ? (
           <Button block size="lg" variant={variance < 0 ? "danger" : "mint"} icon="check" disabled={actual === ""} onClick={() => onClose2(actualNum, note)}>

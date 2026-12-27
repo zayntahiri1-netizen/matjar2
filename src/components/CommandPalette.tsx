@@ -11,6 +11,7 @@ import { unitSymbol } from "@/lib/units";
 import { Icon, cx, type IconName } from "./ui";
 import { InvoiceSheet } from "./InvoiceSheet";
 import { printNow } from "@/lib/print";
+import { staffLabel } from "@/lib/seller";
 
 type Item = {
   id: string;
@@ -124,7 +125,7 @@ export function CommandPalette({ open, onClose, trigger }: { open: boolean; onCl
     for (const s of sales) {
       list.push({
         id: `s-${s.id}`, group: t("cmd.invoices"), icon: "receipt", badge: money(s.total),
-        label: `${s.ref} · ${s.customerName ?? t("pos.walkIn")}`, sub: `${s.staffName ?? ""} · ${s.status} · ${new Date(s.createdAt).toLocaleDateString()}`,
+        label: `${s.ref} · ${s.customerName ?? t("pos.walkIn")}`, sub: `${staffLabel(s.staffName, t("wk.owner"))} · ${s.status} · ${new Date(s.createdAt).toLocaleDateString()}`,
         run: () => { setInvoice(s.id); },
       });
     }
