@@ -238,6 +238,11 @@ ADMIN_EMAILS="owner@gmail.com,partner@gmail.com" bash ~/matjar2-release/matjar2/
 - `Tahiro-POS-Setup-….exe` يثبّت البرنامج مع اختصار على سطح المكتب.
 - `Tahiro-POS-Portable-….exe` يعمل دون تثبيت.
 - البرنامج غير موقَّع بشهادة Windows، فقد تظهر رسالة SmartScreen: اضغط **More info** ثم **Run anyway**.
+- **مضاد الفيروسات:** لأن البرنامج جديد وغير موقَّع، قد يعدّه بعض مضادات الفيروسات خطرًا وهو ليس كذلك (إنذار كاذب). النسخة المحمولة تُحجب أكثر من المُثبِّت.
+  - على جهازك: أخرج الملف من الحجر (Quarantine) واسمح به في مضاد الفيروسات.
+  - أبلغ الشركة بالإنذار الكاذب. لـ Microsoft Defender: https://www.microsoft.com/en-us/wdsi/filesubmission ← **Software developer** ← ارفع الملف ← **Incorrectly detected as malware/malicious**، واكتب اسم التهديد الذي ظهر.
+  - الحل الدائم: شهادة توقيع (Code Signing) باسمك، فيُوقَّع البرنامج عند كل نشر.
+- **«تعذّر فتح هذه الصفحة»:** إذا فشل تحميل ملفات البرنامج أعاد التحميل وحده مرة. وإن بقيت الشاشة، ففي أسفلها سطر «السبب»: صوّره وأرسله.
 
 ---
 

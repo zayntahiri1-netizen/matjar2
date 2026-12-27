@@ -8,15 +8,24 @@
 import { useEffect } from "react";
 import { preparePrint } from "@/lib/print";
 
+/**
+ * What a wrapper gives for its version, platform and device:
+ *  • Android (addJavascriptInterface): a method that returns a string. Such a method must be called on
+ *    the bridge itself and with exactly its own arguments, else WebView throws "Method not found".
+ *  • Desktop (Electron preload): a method that returns a Promise.
+ *  • older or other wrappers: the string itself.
+ */
+type BridgeValue = string | (() => unknown);
+
 export type NativeBridge = {
   print?: (html?: string) => void;
   share?: (text: string, title?: string) => void;
   scan?: () => void;
   toast?: (message: string) => void;
   keepAwake?: (on: boolean) => void;
-  version?: string;
-  platform?: string;
-  deviceId?: string;
+  version?: BridgeValue;
+  platform?: BridgeValue;
+  deviceId?: BridgeValue;
 };
 
 declare global {
@@ -31,11 +40,24 @@ export const bridge = (): NativeBridge | null =>
 
 export const isNative = () => Boolean(bridge());
 
-export const nativeVersion = () => bridge()?.version ?? "1.0.0";
+/** A string the wrapper answers at once for `key`, or "" (a Promise, nothing, or an error). */
+function bridgeString(key: "version" | "platform" | "deviceId"): string {
+  const b = bridge();
+  if (!b) return "";
+  try {
+    const v = b[key];
+    const r = typeof v === "function" ? v.call(b) : v;
+    return typeof r === "string" ? r : "";
+  } catch {
+    return "";
+  }
+}
+
+export const nativeVersion = (): string => bridgeString("version") || "1.0.0";
 
 export const nativePlatform = (): string => {
-  const b = bridge();
-  if (b?.platform) return b.platform;
+  const p = bridgeString("platform");
+  if (p) return p;
   if (typeof navigator === "undefined") return "server";
   const ua = navigator.userAgent;
   if (/HarmonyOS|HUAWEI|Honor/i.test(ua)) return "huawei";
