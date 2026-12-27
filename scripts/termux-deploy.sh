@@ -246,7 +246,7 @@ if [ "${PAYPAL_SETUP:-0}" = 1 ]; then
   fi
 
   if [ -n "$SB_REF" ]; then
-    echo "  PayPal keys: developer.paypal.com → Apps & Credentials → Live → your app (REST API) — not the client-id in a PayPal button code."
+    echo "  PayPal keys: developer.paypal.com → Apps & Credentials → Live → your app (REST API)."
     pp_enter="later"; [ -n "$PP_ID" ] && pp_enter="keep the saved keys"
     read -r -p "  PayPal Client ID (Enter = $pp_enter): " in_id || in_id=""
     in_id="$(printf '%s' "$in_id" | tr -d ' \r\n')"
@@ -261,11 +261,7 @@ if [ "${PAYPAL_SETUP:-0}" = 1 ]; then
       [ "$in_env" = sandbox ] && in_env=sandbox || in_env=live
       if [ "$in_id" != "$PP_ID" ] || [ "$in_env" != "$PP_ENV" ]; then PP_WEBHOOK=""; fi   # other keys: other webhook
       PP_ID="$in_id"; PP_SECRET="$in_secret"; PP_ENV="$in_env"
-      if [ -z "$(pp_token)" ]; then
-        # the client-id of a "PayPal button" code (BAA…) has no secret and cannot run the payment server
-        [[ "$PP_ID" == BAA* ]] && fail "PayPal refused these keys: this Client ID (BAA…) is the one of a PayPal button code. Use the Client ID and Secret of your app: developer.paypal.com → Apps & Credentials → Live → your app (docs/DEPLOY.md, section 13, screen 2). Run again and press Enter at the Supabase question."
-        fail "PayPal refused these keys in $PP_ENV mode — check the Client ID, the Secret and live/sandbox, then run again (Enter at the Supabase question keeps the project)."
-      fi
+      [ -n "$(pp_token)" ] || fail "PayPal refused these keys in $PP_ENV mode — check the Client ID, the Secret and live/sandbox, then run again (Enter at the Supabase question keeps the project)."
       ok "PayPal keys accepted ($PP_ENV)"
     else
       [ -n "$PP_ID" ] && ok "PayPal keys unchanged ($PP_ENV)" || warn "no PayPal keys yet: the payment server waits for them (PAYPAL_SETUP=1 later)"
