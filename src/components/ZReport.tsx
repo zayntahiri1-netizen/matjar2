@@ -8,6 +8,7 @@ import { Badge, Button, Field, Icon, Input, Modal, cx } from "./ui";
 import { capital, kpis, productStats, rangeFor, staffStats } from "@/lib/metrics";
 import { unitSymbol } from "@/lib/units";
 import { printNow } from "@/lib/print";
+import { staffLabel } from "@/lib/seller";
 
 /**
  * End-of-day "Z" report — the printable daily closing every retail counter needs:
@@ -140,14 +141,14 @@ export function ZReport({ open, onClose }: { open: boolean; onClose: () => void 
             <>
               <p className="font-extrabold">{t("z.byStaff")}</p>
               {data.staff.map((s) => (
-                <L key={s.id} l={`${s.name} · ${num(s.invoices, 0)} ${t("kpi.invoices")}`} r={`${money(s.soldCash + s.soldCard + s.soldCredit)} / ${t("pos.credit")} ${money(s.soldCredit)}`} />
+                <L key={s.id} l={`${staffLabel(s.name, t("wk.owner"))} · ${num(s.invoices, 0)} ${t("kpi.invoices")}`} r={`${money(s.soldCash + s.soldCard + s.soldCredit)} / ${t("pos.credit")} ${money(s.soldCredit)}`} />
               ))}
               <Hr />
             </>
           ) : null}
 
           <p className="text-center text-[10px]">
-            {t("z.generated")}: {me?.name ?? "—"} · {device} · {snap.shop.currency}
+            {t("z.generated")}: {staffLabel(me?.name, t("wk.owner")) || "—"} · {device} · {snap.shop.currency}
           </p>
           <p className="text-center text-[10px]">Tahiro POS · {t("app.specialty")}</p>
           <p className="mt-1 text-center text-[10px]">------------------------------------------</p>

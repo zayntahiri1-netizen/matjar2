@@ -6,6 +6,25 @@
 type D = Record<string, string>;
 
 const ar: D = {
+  "rcp.sellerTitle": "البائع على الفاتورة",
+  "rcp.sellerSub": "الاسم الذي يظهر في كل فاتورة",
+  "rcp.sellerToggle": "اطبع اسم البائع في الفاتورة",
+  "rcp.sellerToggleHint": "سطر «البائع: …» تحت اسم الزبون: اسمك في فواتيرك، واسم كل بائع في فواتيره.",
+  "rcp.myName": "اسمك في فواتيرك",
+  "rcp.myNameHint": "يُطبع «البائع: …» بهذا الاسم حين تبيع أنت. إن تركته فارغًا لا يُطبع سطر البائع في فواتيرك.",
+  "rcp.myNamePh": "مثل: أحمد",
+
+  "dash.show": "عرض",
+  "dash.allShops": "كل المحلات معًا",
+  "dash.allSellers": "كل البائعين",
+  "dash.showAll": "الكل",
+  "dash.allHint": "الأرقام مجموع ما اخترته من المحلات والبائعين.",
+  "dash.sellerHint": "ما قام به {name}: مبيعاته ومشترياته وما قبضه وصرفه. المخزون والديون للمحل.",
+  "dash.cashNet": "صافي الكاش",
+  "dash.cashNetSub": "دخل {in} · خرج {out}",
+  "dash.collected": "قبض الديون",
+  "dash.collectedSub": "تسديد للموردين {x}",
+  "dash.avgSub": "{c} زبون · {n} فاتورة",
   "rcp.weight": "سُمك خط الفاتورة",
   "rcp.weightHint": "الخط العريض أوضح على ورق الفواتير الحراري.",
   "rcp.weightNormal": "عادي",
@@ -86,6 +105,25 @@ const ar: D = {
 };
 
 const en: D = {
+  "rcp.sellerTitle": "The seller on invoices",
+  "rcp.sellerSub": "The name each invoice shows",
+  "rcp.sellerToggle": "Print the seller's name on invoices",
+  "rcp.sellerToggleHint": "The line “Seller: …” under the customer: your name on your invoices, each seller's name on his.",
+  "rcp.myName": "Your name on your invoices",
+  "rcp.myNameHint": "Printed as “Seller: …” when you sell. Left empty, your invoices print no seller line.",
+  "rcp.myNamePh": "e.g. Ahmed",
+
+  "dash.show": "Show",
+  "dash.allShops": "All shops together",
+  "dash.allSellers": "All sellers",
+  "dash.showAll": "Everything",
+  "dash.allHint": "The figures add up the shops and sellers chosen.",
+  "dash.sellerHint": "What {name} did: his sales, purchases, collections and spending. Stock and debts belong to the shop.",
+  "dash.cashNet": "Net cash",
+  "dash.cashNetSub": "in {in} · out {out}",
+  "dash.collected": "Debts collected",
+  "dash.collectedSub": "paid to suppliers {x}",
+  "dash.avgSub": "{c} customers · {n} invoices",
   "rcp.weight": "Invoice text weight",
   "rcp.weightHint": "Bold text reads best on thermal receipt paper.",
   "rcp.weightNormal": "Normal",
@@ -166,6 +204,25 @@ const en: D = {
 };
 
 const fr: D = {
+  "rcp.sellerTitle": "Le vendeur sur la facture",
+  "rcp.sellerSub": "Le nom affiché sur chaque facture",
+  "rcp.sellerToggle": "Imprimer le nom du vendeur",
+  "rcp.sellerToggleHint": "La ligne « Vendeur : … » sous le client : votre nom sur vos factures, celui de chaque vendeur sur les siennes.",
+  "rcp.myName": "Votre nom sur vos factures",
+  "rcp.myNameHint": "Imprimé « Vendeur : … » quand vous vendez. Laissé vide, vos factures n'impriment pas de ligne vendeur.",
+  "rcp.myNamePh": "ex. : Ahmed",
+
+  "dash.show": "Afficher",
+  "dash.allShops": "Toutes les boutiques",
+  "dash.allSellers": "Tous les vendeurs",
+  "dash.showAll": "Tout",
+  "dash.allHint": "Les chiffres additionnent les boutiques et vendeurs choisis.",
+  "dash.sellerHint": "Ce qu'a fait {name} : ses ventes, achats, encaissements et dépenses. Le stock et les dettes sont à la boutique.",
+  "dash.cashNet": "Espèces nettes",
+  "dash.cashNetSub": "entrées {in} · sorties {out}",
+  "dash.collected": "Dettes encaissées",
+  "dash.collectedSub": "payé aux fournisseurs {x}",
+  "dash.avgSub": "{c} clients · {n} factures",
   "rcp.weight": "Épaisseur du texte de la facture",
   "rcp.weightHint": "Le texte gras se lit mieux sur le papier thermique.",
   "rcp.weightNormal": "Normal",

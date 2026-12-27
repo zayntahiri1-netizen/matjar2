@@ -139,6 +139,11 @@ export function Badge({
 const FIELD =
   "w-full rounded-xl border border-ink-200 bg-white px-3 text-sm text-ink-900 outline-none transition placeholder:text-ink-400 focus:border-brand-500 focus:ring-4 focus:ring-brand-500/12 disabled:opacity-50 dark:border-white/12 dark:bg-white/[0.04] dark:text-white dark:placeholder:text-ink-400";
 
+/** A field fills its row unless the caller asks for w-auto (filter rows): the stylesheet prints w-full after
+ *  w-auto, so with both classes such a dropdown always took a whole row. Fixed widths (w-24…) keep w-full,
+ *  which lets them shrink to fit a phone. */
+const field = (className?: string) => (/(^|\s)w-auto(\s|$)/.test(className ?? "") ? FIELD.replace(/^w-full /, "") : FIELD);
+
 export function Field({
   label, hint, children, className, required,
 }: { label?: React.ReactNode; hint?: React.ReactNode; children: React.ReactNode; className?: string; required?: boolean }) {
@@ -158,21 +163,21 @@ export function Field({
 
 export const Input = React.forwardRef<HTMLInputElement, React.InputHTMLAttributes<HTMLInputElement> & { big?: boolean }>(
   ({ className, big, ...rest }, ref) => (
-    <input ref={ref} className={cx(FIELD, big ? "h-14 text-lg font-bold" : "h-11", className)} {...rest} />
+    <input ref={ref} className={cx(field(className), big ? "h-14 text-lg font-bold" : "h-11", className)} {...rest} />
   ),
 );
 Input.displayName = "Input";
 
 export function Select({ className, children, ...rest }: React.SelectHTMLAttributes<HTMLSelectElement>) {
   return (
-    <select className={cx(FIELD, "h-11 appearance-none bg-[length:14px] pe-8", className)} {...rest}>
+    <select className={cx(field(className), "h-11 appearance-none bg-[length:14px] pe-8", className)} {...rest}>
       {children}
     </select>
   );
 }
 
 export function Textarea({ className, ...rest }: React.TextareaHTMLAttributes<HTMLTextAreaElement>) {
-  return <textarea className={cx(FIELD, "min-h-20 py-2.5", className)} {...rest} />;
+  return <textarea className={cx(field(className), "min-h-20 py-2.5", className)} {...rest} />;
 }
 
 export function Toggle({

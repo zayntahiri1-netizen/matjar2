@@ -293,7 +293,7 @@ test("wiping a store that started as the demo keeps its shop, what the owner typ
     assert.equal(shop.openingCash, 0);
     const staff = api().lists!.staff.map((x) => x.id).sort();
     assert.deepEqual(staff, ["stf-ali", "stf-owner", "stf-pin"], "the demo's cashiers go; the owner, the account and the PIN seller stay");
-    assert.equal(api().lists!.staff.find((x) => x.id === "stf-owner")!.name, "المالك");
+    assert.equal(api().lists!.staff.find((x) => x.id === "stf-owner")!.name, "صاحب المحل", "the demo's owner name becomes the plain word, never printed on invoices");
     assert.ok(!server.row("staff", "stf-c1"), "demo cashier removed in the cloud");
     assert.equal(api().tabs.length, 1);
     assert.equal(api().tabs[0].lines.length, 0, "the open sale no longer holds a deleted product");

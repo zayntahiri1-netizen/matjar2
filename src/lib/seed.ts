@@ -460,12 +460,12 @@ export function buildEmptySnapshot(opts: { shopId?: string; name?: string; curre
       updatedAt: at,
     }],
     staff: [
-      { id: "stf-owner", shopId, name: "المالك", pin: "0000", role: "owner", color: "#0ea5a4", emoji: "👑", active: true, commissionPct: 0, perms: OWNER_PERMS, updatedAt: at },
+      { id: "stf-owner", shopId, name: "صاحب المحل", pin: "0000", role: "owner", color: "#0ea5a4", emoji: "👑", active: true, commissionPct: 0, perms: OWNER_PERMS, updatedAt: at },
     ],
     categories: [], products: [], customers: [], suppliers: [], sales: [], saleItems: [],
     purchases: [], purchaseItems: [], payments: [], expenses: [], shifts: [], coupons: [],
     audit: [
-      { id: "aud-start", shopId, staffId: "stf-owner", staffName: "المالك", action: "create", entity: "shops", entityId: shopId, summary: "تم إنشاء المتجر وتفعيل المزامنة السحابية", device: "web", at },
+      { id: "aud-start", shopId, staffId: "stf-owner", staffName: "صاحب المحل", action: "create", entity: "shops", entityId: shopId, summary: "تم إنشاء المتجر وتفعيل المزامنة السحابية", device: "web", at },
     ],
   };
 }
