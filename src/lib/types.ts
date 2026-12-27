@@ -37,7 +37,12 @@ export type Shop = typeof shops.$inferSelect & {
   receiptOffers?: string | null;
   /** next-visit discounts printed on invoices (kept invoice = discount next time) */
   coupons?: CouponRule | null;
+  /** how thick and how big the invoice text prints (Settings → Invoice); bold and medium when not set */
+  receiptWeight?: ReceiptWeight | null;
+  receiptSize?: ReceiptSize | null;
 };
+export type ReceiptWeight = "normal" | "bold" | "heavy";
+export type ReceiptSize = "s" | "m" | "l";
 
 /**
  * One level of the next-visit discount: an invoice that reaches `minSpend` prints a coupon
@@ -135,8 +140,16 @@ export type Purchase = typeof purchases.$inferSelect & {
   /** number and date printed on the supplier's invoice */
   supplierRef?: string | null;
   invoiceDate?: string | null;
+  /** the department (category) of what was bought, "mixed" when its lines are in several (null: older invoices) */
+  categoryId?: string | null;
 };
-export type PurchaseItem = typeof purchaseItems.$inferSelect & { by?: string | null };
+export type PurchaseItem = typeof purchaseItems.$inferSelect & {
+  by?: string | null;
+  /** the department this line was bought for (older lines: their product's department) */
+  categoryId?: string | null;
+};
+/** Purchase.categoryId of an invoice whose lines are in several departments. */
+export const MIXED_DEPARTMENTS = "mixed";
 export type Payment = typeof payments.$inferSelect & {
   by?: string | null;
   /** invoice this payment came with (e.g. the part paid above a purchase invoice) */
@@ -252,6 +265,11 @@ export type CartLine = {
   free?: boolean;
   /** sold by amount: the customer asked for this many MAD; displayQty = amount / price */
   amount?: number | null;
+  /**
+   * purchases: the department this line goes to. Unset = its product's own department. A catalogue
+   * product given another department here moves to it; an open item keeps its place (only the line says).
+   */
+  categoryId?: string | null;
 };
 
 export type SaleTab = {

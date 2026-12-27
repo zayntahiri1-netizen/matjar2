@@ -50,7 +50,7 @@ function shop(): Lists {
 
 const authFor = (user: AuthUser | null): AuthApi => ({
   ready: true, user,
-  signIn: async () => undefined, signInWorker: async () => undefined, changePassword: async () => undefined,
+  signIn: async () => undefined, signInWorker: async () => undefined, checkLogin: async () => "", changePassword: async () => undefined,
   // the owner's password is "owner-pass"; a worker account has none that opens owner actions
   confirmOwnerPassword: async (password: string) => {
     if (!user || user.worker) throw Object.assign(new Error("not the owner"), { code: "not-owner" });

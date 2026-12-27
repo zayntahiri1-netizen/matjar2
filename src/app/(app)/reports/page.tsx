@@ -6,7 +6,8 @@ import { useStore } from "@/lib/store";
 import { PageBody, PageHead, SectionCard } from "@/components/Page";
 import { Badge, Button, Card, EmptyState, Field, Icon, Input, Progress, Segmented, StatTile, TD, TH, TableWrap, cx } from "@/components/ui";
 import { BarChart, Donut, RatioBar, TrendChart } from "@/components/charts";
-import { balanceSheet, capital, cashFlow, dailySeries, deadStock, inRange, kpis, monthlySeries, peakDays, peakHours, productStats, rangeFor, ratios, staffStats, toCSV, type Range } from "@/lib/metrics";
+import { balanceSheet, capital, cashFlow, dailySeries, deadStock, inRange, isOpenCategory, kpis, monthlySeries, peakDays, peakHours, productStats, rangeFor, ratios, staffStats, toCSV, type Range } from "@/lib/metrics";
+import { purchasesByDepartment } from "@/lib/departments";
 import { download } from "@/lib/download";
 import { unitSymbol } from "@/lib/units";
 import { isAdHoc } from "@/lib/cart";
@@ -57,18 +58,27 @@ export default function ReportsPage() {
       best: [...stats].filter((s) => s.soldQty > 0).sort((a, b) => b.soldValue - a.soldValue).slice(0, 8),
       worst: [...stats].filter((s) => s.product.stock > 0).sort((a, b) => a.soldQty - b.soldQty).slice(0, 8),
       dead: deadStock(snap, days),
-      byCategory: snap.categories.map((c) => {
-        const catStats = stats.filter((s) => s.product.categoryId === c.id);
-        return {
-          id: c.id, name: c.name, emoji: c.emoji, color: c.color,
-          sold: catStats.reduce((a, s) => a + s.soldValue, 0),
-          profit: catStats.reduce((a, s) => a + s.profit, 0),
-          stockValue: catStats.reduce((a, s) => a + s.stockValue, 0),
-          products: catStats.length,
-        };
-      }).filter((c) => c.sold > 0 || c.stockValue > 0).sort((a, b) => b.sold - a.sold),
+      byCategory: (() => {
+        // what each department sold, earned and holds, and what was bought for it (a mixed invoice counts in each)
+        const bought = purchasesByDepartment(snap, range);
+        const rows = snap.categories.map((c) => {
+          const catStats = stats.filter((s) => s.product.categoryId === c.id);
+          return {
+            id: c.id, name: isOpenCategory(c.id) ? t("dept.open") : c.name, emoji: isOpenCategory(c.id) ? "💵" : c.emoji, color: c.color,
+            sold: catStats.reduce((a, s) => a + s.soldValue, 0),
+            profit: catStats.reduce((a, s) => a + s.profit, 0),
+            stockValue: catStats.reduce((a, s) => a + s.stockValue, 0),
+            products: catStats.length,
+            bought: bought.get(c.id) ?? 0,
+          };
+        });
+        const known = new Set(snap.categories.map((c) => c.id));
+        const other = sum2([...bought.entries()].filter(([id]) => !known.has(id)).map(([, v]) => v));
+        if (other > 0) rows.push({ id: "", name: t("dept.none"), emoji: "📦", color: "#64748b", sold: 0, profit: 0, stockValue: 0, products: 0, bought: other });
+        return rows.filter((c) => c.sold > 0 || c.stockValue > 0 || c.bought > 0).sort((a, b) => b.sold - a.sold || b.bought - a.bought);
+      })(),
     };
-  }, [snap, range.from, range.to, chart]);
+  }, [snap, range, chart, t, lang]);
 
   if (!snap || !data) return <div className="grid h-full place-items-center text-sm font-bold text-ink-400">{t("common.loading")}</div>;
 
@@ -318,6 +328,7 @@ export default function ReportsPage() {
                       <span className="tnum text-[10.5px] font-bold text-ink-400">{c.products} {t("common.product")}</span>
                       <span className="tnum ms-auto font-extrabold">{money(c.sold)}</span>
                       <span className="tnum text-[11px] font-extrabold text-emerald-600">{money(c.profit)}</span>
+                      {c.bought > 0 ? <span className="tnum text-[11px] font-extrabold text-indigo-600 dark:text-indigo-300">{t("rep.bought")} {money(c.bought)}</span> : null}
                     </div>
                     <Progress value={(c.sold / max) * 100} height={7} tone="teal" />
                   </div>

@@ -11,7 +11,7 @@ import { useI18n } from "@/lib/i18n";
 import { useStore } from "@/lib/store";
 import { PageBody, PageHead, SectionCard } from "@/components/Page";
 import { Badge, Button, Field, Icon, Input, Segmented, Textarea, Toggle, cx } from "@/components/ui";
-import { Receipt, type ReceiptItem, type ReceiptSale } from "@/components/Receipt";
+import { Receipt, receiptSize, receiptWeight, type ReceiptItem, type ReceiptSale } from "@/components/Receipt";
 import { cleanTiers, expiryDay, localDay, ruleDays, tierFor } from "@/lib/coupons";
 import { decimalInput, round2, sum2 } from "@/lib/money";
 import { nativePrint } from "@/lib/native";
@@ -258,6 +258,17 @@ function InvoiceSettings({ shop }: { shop: Shop }) {
                 </button>
               ))}
             </div>
+            {/* how thick and how big the text prints: bold reads best on thermal paper */}
+            <Field label={t("rcp.weight")} hint={t("rcp.weightHint")}>
+              <Segmented className="w-full [&>button]:flex-1 [&>button]:justify-center" size="sm" value={receiptWeight(shop)}
+                onChange={(w) => save({ receiptWeight: w }, `خط الفاتورة: ${w}`)}
+                options={[{ value: "normal", label: t("rcp.weightNormal") }, { value: "bold", label: t("rcp.weightBold") }, { value: "heavy", label: t("rcp.weightHeavy") }]} />
+            </Field>
+            <Field label={t("rcp.size")}>
+              <Segmented className="w-full [&>button]:flex-1 [&>button]:justify-center" size="sm" value={receiptSize(shop)}
+                onChange={(z) => save({ receiptSize: z }, `حجم خط الفاتورة: ${z}`)}
+                options={[{ value: "s", label: t("rcp.sizeS") }, { value: "m", label: t("rcp.sizeM") }, { value: "l", label: t("rcp.sizeL") }]} />
+            </Field>
             {rule.enabled && !tierFor(rule, sample.total) && rule.tiers.length ? (
               <p className="text-[11px] font-bold text-ink-400">{t("rcp.previewNote", { x: money(rule.tiers[0].minSpend) })}</p>
             ) : null}

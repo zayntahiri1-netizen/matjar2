@@ -214,7 +214,7 @@ export function InvoiceSheet({ saleId, onClose }: { saleId: string | null; onClo
           <Receipt shop={snap.shop} sale={sale} items={items} change={change} toDebt={toDebt} coupon={openCoupon} width={snap.shop.printWidth ?? "80"} />
         ) : (
           <div className={snap.shop.printWidth === "58" ? "receipt-58" : "receipt-80"}>
-            <div className="print-area rounded-2xl border border-dashed border-ink-300 bg-white p-3 font-mono text-[11px] text-ink-900 dark:border-white/20">
+            <div className="print-area rounded-2xl border border-dashed border-ink-300 bg-white p-3 font-mono text-[11px] font-bold text-ink-900 dark:border-white/20">
               <pre className="whitespace-pre-wrap break-words">{text}</pre>
             </div>
           </div>

@@ -33,7 +33,7 @@ async function until(cond: () => boolean, label: string, tries = 150) {
 const OWNER: AuthUser = { uid: "u1", email: "shop@example.com", verified: true, worker: false };
 const auth: AuthApi = {
   ready: true, user: OWNER,
-  signIn: async () => undefined, signInWorker: async () => undefined, changePassword: async () => undefined,
+  signIn: async () => undefined, signInWorker: async () => undefined, checkLogin: async () => "", changePassword: async () => undefined,
   confirmOwnerPassword: async () => undefined, signUp: async () => undefined, resetPassword: async () => undefined, signOut: async () => undefined,
   resendConfirmation: async () => undefined, refresh: async () => true,
   inspectEmailCode: async () => ({ operation: "VERIFY_EMAIL", email: null }), applyEmailCode: async () => undefined, setNewPassword: async () => undefined,

@@ -83,8 +83,87 @@ function ChangePassword({ open, onClose }: { open: boolean; onClose: () => void 
   );
 }
 
-/** The account sheet: who is signed in, his shop, switching staff (owner), password and sign-out. */
-export function AccountSheet({ open, onClose, onPickStaff }: { open: boolean; onClose: () => void; onPickStaff: () => void }) {
+/**
+ * Another account takes over this device, the way it signs in on the sign-in screen: a seller with
+ * his user name and password, or the owner with his e-mail and password. Checked before anything
+ * changes; what the current account did stays saved on the device.
+ */
+export function SwitchAccount({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const { t } = useI18n();
+  const { switchAccount, session, lists, snap, notify } = useStore();
+  const [kind, setKind] = useState<"worker" | "owner">("worker");
+  const [username, setUsername] = useState("");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  // the owner sees his sellers' names: a tap fills the user name (the password is still asked)
+  const sellers = (lists?.staff ?? snap?.staff ?? []).filter((s) => s.uid && s.username && s.active !== false && s.uid !== session?.uid);
+  const shopName = (id: string) => (lists?.shops ?? []).find((x) => x.id === id)?.name ?? "";
+  const close = () => { setPassword(""); setError(null); onClose(); };
+  const ready = kind === "worker" ? username.trim().length >= 2 : email.includes("@");
+  const submit = async () => {
+    if (!ready || !password || busy) return;
+    setBusy(true);
+    setError(null);
+    const r = await switchAccount(kind === "worker" ? { kind, username, password } : { kind, email, password });
+    setBusy(false);
+    if (!r.ok) { setError(t(r.error)); return; }
+    setPassword("");
+    setUsername("");
+    onClose();
+    notify(r.unsent ? t("wk.switchedUnsent", { n: r.unsent }) : t("wk.switched"));
+  };
+  return (
+    <Modal open={open} onClose={close} size="sm" icon="users" title={t("wk.switchTitle")} sub={t("wk.switchSub")}
+      footer={<Button block icon="key" loading={busy} disabled={!ready || !password} onClick={() => void submit()}>{t("auth.signIn")}</Button>}>
+      <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); void submit(); }}>
+        <div className="grid grid-cols-2 gap-1.5 rounded-xl border border-ink-200 bg-ink-50 p-1 dark:border-white/10 dark:bg-white/[0.04]">
+          {(["worker", "owner"] as const).map((k) => (
+            <button key={k} type="button" onClick={() => { setKind(k); setError(null); }}
+              className={cx("flex h-9 items-center justify-center gap-1.5 rounded-lg text-[12px] font-extrabold transition",
+                kind === k ? "bg-white text-ink-900 shadow-sm dark:bg-ink-800 dark:text-white" : "text-ink-500 dark:text-ink-300")}>
+              <Icon name={k === "worker" ? "user" : "crown"} size={14} />{t(k === "worker" ? "wk.asWorker" : "wk.asOwner")}
+            </button>
+          ))}
+        </div>
+        {kind === "worker" ? (
+          <>
+            {sellers.length ? (
+              <div className="flex flex-wrap gap-1.5">
+                {sellers.map((s) => (
+                  <button key={s.id} type="button" onClick={() => setUsername(s.username ?? "")}
+                    className={cx("inline-flex max-w-full items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-[11.5px] font-extrabold transition",
+                      username === s.username ? "border-brand-500 bg-brand-50 text-brand-800 dark:bg-brand-500/10 dark:text-brand-200" : "border-ink-200 text-ink-700 hover:border-brand-400 dark:border-white/10 dark:text-ink-200")}>
+                    <span>{s.emoji ?? "🧑"}</span><span className="truncate">{s.name}</span>
+                    {lists && lists.shops.length > 1 ? <span className="truncate text-[10px] font-bold text-ink-400">· {shopName(s.shopId)}</span> : null}
+                  </button>
+                ))}
+              </div>
+            ) : null}
+            <Field label={t("wk.username")}>
+              <Input dir="ltr" autoComplete="username" autoCapitalize="off" spellCheck={false} value={username} placeholder="ali"
+                onChange={(e) => setUsername(e.target.value)} autoFocus={!sellers.length} />
+            </Field>
+          </>
+        ) : (
+          <Field label={t("auth.email")}>
+            <Input dir="ltr" type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="name@example.com" />
+          </Field>
+        )}
+        <Field label={t("auth.password")}>
+          <Input dir="ltr" type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} autoFocus={kind === "worker" && sellers.length > 0} />
+        </Field>
+        {error ? <p role="alert" className="rounded-xl bg-rose-50 p-2.5 text-[12px] font-extrabold text-rose-700 dark:bg-rose-500/10 dark:text-rose-300">{error}</p> : null}
+        <p className="flex items-start gap-1.5 text-[11px] font-bold leading-relaxed text-ink-400"><Icon name="cloud" size={13} className="mt-0.5 shrink-0" />{t("wk.switchNote")}</p>
+        <button type="submit" hidden aria-hidden tabIndex={-1} />
+      </form>
+    </Modal>
+  );
+}
+
+/** The account sheet: who is signed in, his shop, switching to another account, password and sign-out. */
+export function AccountSheet({ open, onClose, onSwitch }: { open: boolean; onClose: () => void; onSwitch: () => void }) {
   const { t } = useI18n();
   const { session, account, snap, shops, isOwner, pending, currentStaffId } = useStore();
   const [pw, setPw] = useState(false);
@@ -108,15 +187,15 @@ export function AccountSheet({ open, onClose, onPickStaff }: { open: boolean; on
               <p className="truncate font-extrabold text-ink-800 dark:text-ink-100">{snap?.shop.name ?? "—"}</p>
             </div>
             <div className="rounded-xl bg-ink-50 p-2 dark:bg-white/5">
-              <p className="text-ink-400">{isOwner ? t("pos.selectStaff") : t("wk.unsentShort")}</p>
+              <p className="text-ink-400">{isOwner ? t("pos.seller") : t("wk.unsentShort")}</p>
               <p className="truncate font-extrabold text-ink-800 dark:text-ink-100">{isOwner ? staff?.name ?? "—" : pending.length}</p>
             </div>
           </div>
         </div>
 
+        <Button variant="outline" block icon="users" onClick={() => { onClose(); onSwitch(); }}>{t("wk.switchTitle")}</Button>
         {isOwner ? (
           <div className="grid gap-2">
-            <Button variant="outline" icon="users" onClick={() => { onClose(); onPickStaff(); }}>{t("wk.switchCashier")}</Button>
             <Link href="/shops" onClick={onClose} className="flex h-11 items-center justify-center gap-2 rounded-xl border border-ink-200 text-[13px] font-semibold text-ink-800 transition hover:border-brand-400 dark:border-white/15 dark:text-ink-100">
               <Icon name="store" size={16} /> {t("shops.title")}{shops.length > 1 ? ` · ${t("shops.count", { n: shops.length })}` : ""}
             </Link>

@@ -20,7 +20,7 @@ export default function POSPage() {
   const { t, money, num, qtyNum, lang, numbering, unitName, date } = useI18n();
   const {
     snap, tabs, activeTabId, setActiveTab, newTab, closeTab, renameTab, updateTab, addLine, updateLine,
-    removeLine, clearTab, recordSale, openProduct, currentStaffId, setCurrentStaff, notify, device, session, can, isOwner,
+    removeLine, clearTab, recordSale, openProduct, currentStaffId, notify, device, session, can, isOwner,
   } = useStore();
 
   const tab = useMemo(() => tabs.find((x) => x.id === activeTabId) ?? tabs[0], [tabs, activeTabId]);
@@ -39,7 +39,6 @@ export default function POSPage() {
   const [done, setDone] = useState<{ sale: Sale; items: SaleItem[]; change: number; toDebt: number; coupon: Coupon | null } | null>(null);
   // the next-visit coupon window: null closed, "" empty, or the code the scanner read
   const [couponCode, setCouponCode] = useState<string | null>(null);
-  const [pinGate, setPinGate] = useState(false);
   const [freeOpen, setFreeOpen] = useState(false);
   const searchRef = useRef<HTMLInputElement>(null);
 
@@ -459,7 +458,7 @@ export default function POSPage() {
               const l = tab.lines.find((x) => x.id === id);
               if (l) updateLine(tab.id, id, { displayQty: Math.max(0.001, round3(l.displayQty + delta)), amount: null });
             }}
-            onPay={(m) => { if (!worker && !currentStaffId && snap.staff.length > 1) setPinGate(true); setPayMode(m); }}
+            onPay={(m) => setPayMode(m)}
             onClear={() => clearTab(tab.id)}
           />
         </aside>
@@ -475,7 +474,7 @@ export default function POSPage() {
           </span>
           <Icon name="chevronDown" size={18} className="shrink-0 rotate-180 opacity-60" />
         </button>
-        <Button size="lg" variant="mint" icon="cash" className="shrink-0" onClick={() => { if (!tab.lines.length) return; if (!worker && !currentStaffId) setPinGate(true); setPayMode("cash"); }}>
+        <Button size="lg" variant="mint" icon="cash" className="shrink-0" onClick={() => { if (!tab.lines.length) return; setPayMode("cash"); }}>
           {t("pos.payCash")}
         </Button>
       </div>
@@ -495,7 +494,7 @@ export default function POSPage() {
             const l = tab.lines.find((x) => x.id === id);
             if (l) updateLine(tab.id, id, { displayQty: Math.max(0.001, round3(l.displayQty + delta)), amount: null });
           }}
-          onPay={(m) => { setCartOpen(false); if (!worker && !currentStaffId) setPinGate(true); setPayMode(m); }}
+          onPay={(m) => { setCartOpen(false); setPayMode(m); }}
           onClear={() => clearTab(tab.id)}
         />
       </Sheet>
@@ -581,23 +580,6 @@ export default function POSPage() {
           onClose={() => setPayMode(null)}
           onConfirm={(cash, card, id) => finish("split", cash, card, id)} />
       ) : null}
-
-      {/* ── staff PIN gate ───────────────────────────────────── */}
-      <Modal open={pinGate && !worker} onClose={() => setPinGate(false)} title={t("pos.selectStaff")} sub={t("pos.enterPin")} size="sm" icon="lock">
-        <div className="space-y-2">
-          {snap.staff.filter((s) => s.active !== false && !s.uid).map((s) => (
-            <button key={s.id} onClick={() => { setCurrentStaff(s.id); setPinGate(false); notify(`${s.emoji ?? ""} ${s.name}`); }}
-              className="flex w-full items-center gap-3 rounded-2xl border border-ink-200 p-3 text-start transition hover:border-brand-500 dark:border-white/10">
-              <span className="grid size-10 place-items-center rounded-xl text-xl" style={{ background: `${s.color}22` }}>{s.emoji ?? "👤"}</span>
-              <span className="min-w-0 flex-1">
-                <span className="block truncate text-sm font-extrabold">{s.name}</span>
-                <span className="block text-[11px] font-bold text-ink-400">{t(`staff.${s.role}`)}</span>
-              </span>
-              <Icon name="chevronLeft" size={16} className="text-ink-300 rtl:rotate-0 ltr:rotate-180" />
-            </button>
-          ))}
-        </div>
-      </Modal>
 
       {/* ── receipt ──────────────────────────────────────────── */}
       {done ? <ReceiptModal done={done} onClose={() => setDone(null)} width={shop?.printWidth ?? "80"} /> : null}

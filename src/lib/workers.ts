@@ -68,6 +68,20 @@ async function withSecondApp<T>(fn: (auth: Auth) => Promise<T>): Promise<T> {
   }
 }
 
+/**
+ * Checks an e-mail (an owner's, or a worker's built from his user name) and its password without
+ * touching who is signed in on this device, and returns the account's uid. Switching accounts inside
+ * the app checks first, so a wrong password leaves the current account signed in.
+ */
+export function verifyLogin(email: string, password: string): Promise<string> {
+  return withSecondApp(async (auth) => {
+    const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
+    const uid = cred.user.uid;
+    await signOut(auth);
+    return uid;
+  });
+}
+
 /** Creates the sign-in account of a worker and returns its uid (the owner stays signed in). */
 export function createWorkerLogin(username: string, password: string, code: string = currentStoreCode()): Promise<string> {
   return withSecondApp(async (auth) => {

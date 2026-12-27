@@ -15,6 +15,8 @@ import { Barcode } from "@/components/Barcode";
 import type { Product } from "@/lib/types";
 import type { UnitConversion } from "@/db/schema";
 import { printNow } from "@/lib/print";
+import { DepartmentSelect, DepartmentsModal } from "@/components/Departments";
+import { isOpenCategory } from "@/lib/metrics";
 
 const EMOJIS = ["📦", "🛒", "🌾", "🧂", "🫗", "🍚", "🍵", "🥛", "🥚", "🫒", "🌿", "☕", "💧", "🥤", "🍊", "👕", "👖", "🧵", "🧦", "🧕", "🌸", "🪵", "🧴", "🕯️", "📱", "📲", "🎧", "🔌", "🔗", "🛡️", "🧱", "🪨", "🎨", "💊", "🧸", "📚", "🖊️", "🔧", "⚙️", "🍞"];
 const PALETTE = ["#0ea5a4", "#0ea5e9", "#6366f1", "#8b5cf6", "#ec4899", "#f43f5e", "#f59e0b", "#84cc16", "#14b8a6", "#64748b", "#92400e", "#16a34a"];
@@ -31,6 +33,7 @@ export default function InventoryPage() {
   const [reorderOpen, setReorderOpen] = useState(false);
   const [labelsFor, setLabelsFor] = useState<Product[] | null>(null);
   const [importOpen, setImportOpen] = useState(false);
+  const [deptsOpen, setDeptsOpen] = useState(false);
 
   const stats = useMemo(() => (snap ? productStats(snap, rangeFor("month")) : []), [snap]);
   const deadIds = useMemo(() => new Set(snap ? deadStock(snap, 30).map((d) => d.product.id) : []), [snap]);
@@ -72,6 +75,7 @@ export default function InventoryPage() {
             <Button variant="outline" size="sm" icon="upload" onClick={() => setImportOpen(true)}>{t("imp.title")}</Button>
             <Button variant="outline" size="sm" icon="tag" onClick={() => setLabelsFor(list.slice(0, 24))}>{t("lbl.title")}</Button>
             <Button variant="outline" size="sm" icon="trend" onClick={() => setReorderOpen(true)}>{t("re.title")}</Button>
+            <Button variant="outline" size="sm" icon="layers" onClick={() => setDeptsOpen(true)}>{t("dept.title")}</Button>
             <Button size="sm" icon="plus" onClick={() => setEdit("new")}>{t("inv.add")}</Button>
           </>
         }
@@ -99,8 +103,9 @@ export default function InventoryPage() {
           <div className="thin-scroll mt-2 flex items-center gap-1.5 overflow-x-auto">
             <Chip active={cat === "all"} onClick={() => setCat("all")} label={t("pos.all")} emoji="🗂️" />
             {snap.categories.map((c) => (
-              <Chip key={c.id} active={cat === c.id} onClick={() => setCat(c.id)} label={c.name} emoji={c.emoji} color={c.color} />
+              <Chip key={c.id} active={cat === c.id} onClick={() => setCat(c.id)} label={isOpenCategory(c.id) ? t("dept.open") : c.name} emoji={isOpenCategory(c.id) ? "💵" : c.emoji} color={c.color} />
             ))}
+            <Chip active={false} onClick={() => setDeptsOpen(true)} label={t("dept.manage")} emoji="🗂️" />
             <Chip active={false} onClick={() => setEdit("new")} label={t("inv.add")} emoji="➕" />
           </div>
         </Card>
@@ -235,6 +240,7 @@ export default function InventoryPage() {
       {reorderOpen ? <ReorderPanel onClose={() => setReorderOpen(false)} /> : null}
       {labelsFor ? <LabelsSheet products={labelsFor} onClose={() => setLabelsFor(null)} /> : null}
       {importOpen ? <CsvImport onClose={() => setImportOpen(false)} /> : null}
+      {deptsOpen ? <DepartmentsModal onClose={() => setDeptsOpen(false)} /> : null}
 
       {edit ? <ProductEditor product={edit === "new" ? null : edit} onClose={() => setEdit(null)} /> : null}
       {quick ? <StockAdjust product={quick} onClose={() => setQuick(null)} /> : null}
@@ -379,9 +385,7 @@ function ProductEditor({ product, onClose }: { product: Product | null; onClose:
             <Input value={f.sku} onChange={(e) => set({ sku: e.target.value })} className="tnum" />
           </Field>
           <Field label={t("inv.category")}>
-            <Select value={f.categoryId} onChange={(e) => set({ categoryId: e.target.value })}>
-              {(snap?.categories ?? []).map((c) => <option key={c.id} value={c.id}>{c.emoji} {c.name}</option>)}
-            </Select>
+            <DepartmentSelect value={f.categoryId} onChange={(id) => set({ categoryId: id })} none />
           </Field>
           <Field label={t("inv.opening") + " / " + t("inv.stock")}>
             <Input value={f.stock} inputMode="decimal" onChange={(e) => set({ stock: e.target.value.replace(/[^\d.-]/g, "") })} className="tnum font-extrabold" />

@@ -54,7 +54,6 @@ export default function StaffPage() {
             <Segmented size="sm" value={period} onChange={(v) => setPeriod(v)}
               options={[{ value: "today", label: t("rep.today") }, { value: "week", label: t("rep.week") }, { value: "month", label: t("rep.month") }]} />
             <Button size="sm" variant="outline" icon="printer" onClick={() => setZOpen(true)}>{t("z.title")}</Button>
-            <Button size="sm" variant="outline" icon="lock" onClick={() => setEdit("new")}>{t("wk.addPin")}</Button>
             <Button size="sm" icon="key" onClick={() => setAccount("new")}>{t("wk.add")}</Button>
           </>
         } />
@@ -88,11 +87,15 @@ export default function StaffPage() {
                       {member.uid ? <Badge tone={member.active === false ? "rose" : "indigo"} icon="key">@{member.username}</Badge> : null}
                     </div>
                     <p className="tnum mt-0.5 text-[11px] font-bold text-ink-400">
-                      {member.uid ? t("wk.accountLogin") : "PIN ••••"} · {t("staff.commission")} {num(member.commissionPct, 1)}% = {money(s.commission)}
+                      {member.uid ? t("wk.accountLogin") : member.role === "owner" ? t("wk.ownerLogin") : t("wk.noAccount")} · {t("staff.commission")} {num(member.commissionPct, 1)}% = {money(s.commission)}
                     </p>
                   </div>
                   <div className="flex shrink-0 gap-1">
-                    <Button size="xs" variant="outline" icon="edit" onClick={() => (member.uid ? setAccount(member) : setEdit(member))}>{t("staff.perms")}</Button>
+                    {member.uid || member.role === "owner" ? (
+                      <Button size="xs" variant="outline" icon="edit" onClick={() => (member.uid ? setAccount(member) : setEdit(member))}>{t("staff.perms")}</Button>
+                    ) : (
+                      <Button size="xs" variant="outline" icon="key" onClick={() => setAccount(member)}>{t("wk.giveAccount")}</Button>
+                    )}
                     <Button size="xs" variant={open ? "gold" : "mint"} icon="clock" onClick={() => setShiftModal({ staffId: s.id, shift: open ?? null })}>
                       {open ? t("staff.closeShift") : t("staff.openShift")}
                     </Button>
@@ -301,7 +304,6 @@ function StaffEditor({ staff, onClose, onSave }: {
       <div className="space-y-3">
         <div className="grid gap-3 sm:grid-cols-2">
           <Field label={t("staff.name")} required><Input value={d.name} onChange={(e) => setD({ ...d, name: e.target.value })} autoFocus /></Field>
-          <Field label={t("staff.pin")} hint="4 digits"><Input value={d.pin} inputMode="numeric" maxLength={4} onChange={(e) => setD({ ...d, pin: e.target.value.replace(/\D/g, "") })} className="tnum tracking-[0.4em] font-extrabold" /></Field>
           <Field label={t("staff.role")}>
             <Select value={d.role} onChange={(e) => {
               const role = e.target.value;
@@ -415,14 +417,18 @@ function ShiftModal({ staffId, shift, onClose, onOpen, onClose2 }: {
 
 /* ─────────────────────────── worker accounts (user name + password) ─────────────────────────── */
 
-/** The current shop's worker accounts: who can sign in, and whether the account is on. */
+/** The sellers' accounts of every shop: who can sign in, in which shop, and whether the account is on. */
 function WorkerAccounts({ onEdit, onAdd }: { onEdit: (w: Staff) => void; onAdd: () => void }) {
-  const { t } = useI18n();
-  const { snap } = useStore();
+  const { t, lang } = useI18n();
+  const { snap, lists, shops } = useStore();
   if (!snap) return null;
-  const workers = snap.staff.filter((s) => s.uid && s.shopId === snap.shop.id);
+  const many = shops.length > 1;
+  const shopName = (id: string) => shops.find((x) => x.id === id)?.name ?? "—";
+  // this shop's sellers first, then the other shops'
+  const workers = (lists?.staff ?? snap.staff).filter((s) => s.uid).sort((a, b) =>
+    Number(b.shopId === snap.shop.id) - Number(a.shopId === snap.shop.id) || shopName(a.shopId).localeCompare(shopName(b.shopId), lang) || a.name.localeCompare(b.name, lang));
   return (
-    <SectionCard icon="key" title={t("wk.accounts")} sub={t("wk.accountsSub", { shop: snap.shop.name })} className="mb-3"
+    <SectionCard icon="key" title={t("wk.accounts")} sub={many ? t("wk.accountsAll", { n: shops.length }) : t("wk.accountsSub", { shop: snap.shop.name })} className="mb-3"
       action={<Button size="xs" icon="plus" onClick={onAdd}>{t("wk.add")}</Button>}>
       {workers.length === 0 ? (
         <EmptyState icon="users" title={t("wk.none")} hint={t("wk.noneHint")} />
@@ -435,6 +441,7 @@ function WorkerAccounts({ onEdit, onAdd }: { onEdit: (w: Staff) => void; onAdd: 
               <span className="min-w-0 flex-1">
                 <span className="block truncate text-[13px] font-extrabold text-ink-900 dark:text-white">{w.name}</span>
                 <span dir="ltr" className="block truncate text-start text-[11px] font-bold text-ink-400">@{w.username}</span>
+                <span className="mt-0.5 flex items-center gap-1 truncate text-[11px] font-extrabold text-brand-700 dark:text-brand-300"><Icon name="store" size={12} />{shopName(w.shopId)}</span>
               </span>
               {w.active === false ? <Badge tone="rose">{t("wk.stopped")}</Badge> : <Badge tone="mint">{t(`staff.${w.role}`)}</Badge>}
             </button>
@@ -457,8 +464,10 @@ function WorkerEditor({ worker, onClose }: { worker: Staff | null; onClose: () =
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [changePw, setChangePw] = useState(false);
-  const isNew = !worker;
+  // a new seller, or one from an earlier version who has no sign-in yet
+  const isNew = !worker?.uid;
   const userProblem = isNew && d.username ? usernameProblem(d.username) : "";
+  const shopNow = shops.find((x) => x.id === d.shopId);
   const save = async () => {
     setError(null);
     setBusy(true);
@@ -472,11 +481,18 @@ function WorkerEditor({ worker, onClose }: { worker: Staff | null; onClose: () =
     else setError(t(r.error));
   };
   return (
-    <Modal open onClose={onClose} size="md" icon="key" title={isNew ? t("wk.add") : `${t("common.edit")} · ${worker?.name}`} sub={t("wk.editorSub")}
+    <Modal open onClose={onClose} size="md" icon="key" title={!worker ? t("wk.add") : isNew ? `${t("wk.giveAccount")} · ${worker.name}` : `${t("common.edit")} · ${worker.name}`} sub={t("wk.editorSub")}
       footer={<Button block icon="check" loading={busy}
         disabled={!d.name.trim() || !d.username.trim() || Boolean(userProblem) || ((isNew || changePw) && d.password.length < 6) || (changePw && !d.currentPassword)}
         onClick={() => void save()}>{isNew ? t("wk.create") : t("common.save")}</Button>}>
       <div className="space-y-3">
+        <div className="rounded-2xl border-2 border-brand-200 bg-brand-50/60 p-3 dark:border-brand-500/30 dark:bg-brand-500/[0.07]">
+          <Field label={<span className="flex items-center gap-1.5"><Icon name="store" size={14} />{t("wk.shopOf")}</span>} required hint={t("wk.shopOfHint", { shop: shopNow?.name ?? "—" })}>
+            <Select value={d.shopId} onChange={(e) => setD({ ...d, shopId: e.target.value })}>
+              {shops.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+            </Select>
+          </Field>
+        </div>
         <div className="grid gap-3 sm:grid-cols-2">
           <Field label={t("staff.name")} required><Input value={d.name} onChange={(e) => setD({ ...d, name: e.target.value })} autoFocus /></Field>
           <Field label={t("wk.username")} required hint={isNew ? (userProblem ? t(userProblem) : t("wk.usernameHint")) : t("wk.usernameFixed")}>
@@ -497,11 +513,6 @@ function WorkerEditor({ worker, onClose }: { worker: Staff | null; onClose: () =
               ) : <Button size="sm" variant="outline" icon="key" onClick={() => setChangePw(true)}>{t("wk.changePw")}</Button>}
             </div>
           )}
-          <Field label={t("shops.shop")}>
-            <Select value={d.shopId} onChange={(e) => setD({ ...d, shopId: e.target.value })}>
-              {shops.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
-            </Select>
-          </Field>
           <Field label={t("staff.role")}>
             <Select value={d.role} onChange={(e) => {
               const role = e.target.value === "manager" ? "manager" : "cashier";
@@ -522,7 +533,7 @@ function WorkerEditor({ worker, onClose }: { worker: Staff | null; onClose: () =
           </div>
           <p className="mt-2 text-[11px] font-bold text-ink-400">{t("wk.seesOwn")}</p>
         </div>
-        {!isNew ? (
+        {worker?.uid ? (
           <Toggle checked={d.active} onChange={(v) => setD({ ...d, active: v })} label={t("wk.activeLabel")} hint={t("wk.activeHint")} />
         ) : null}
         <div className="flex flex-wrap items-center gap-2">

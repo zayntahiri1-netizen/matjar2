@@ -2,8 +2,9 @@
 
 /**
  * Sales and purchases of today, this week (since Monday) and this month (since the 1st):
- * total, paid in cash, by card / bank, and left as debt. For the current shop, all shops
- * together (owner) or one worker; a worker's device only holds his own invoices, so he sees his own.
+ * total, paid in cash, by card / bank, and left as debt. For the current shop, any other shop,
+ * or all shops together (owner) — then with one line per shop to compare them — and for one
+ * worker or everyone. A worker's device only holds his own invoices, so he sees his own.
  */
 import Link from "next/link";
 import React, { useMemo, useState } from "react";
@@ -17,6 +18,9 @@ import { SectionCard } from "./Page";
 import { Icon, Segmented, Select, TD, TH, TableWrap, cx } from "./ui";
 
 const PERIODS: Period[] = ["today", "thisWeek", "thisMonth"];
+/** scope: this shop, another shop's id, or every shop */
+const HERE = "here";
+const ALL = "all";
 
 function add(a: PeriodSummary, b: PeriodSummary): PeriodSummary {
   return {
@@ -35,16 +39,23 @@ function add(a: PeriodSummary, b: PeriodSummary): PeriodSummary {
 export function SummaryPanel({ className, compact }: { className?: string; compact?: boolean }) {
   const { t, money, num } = useI18n();
   const { snap, lists, shops, isOwner, session } = useStore();
-  const [scope, setScope] = useState<"shop" | "all">("shop");
+  const [scope, setScope] = useState<string>(HERE);
   const [who, setWho] = useState<string>("");
-  // on a phone one period at a time (three columns of amounts do not fit)
+  // on a phone one period at a time (three columns of amounts do not fit); the shops table always shows one
   const [period, setPeriod] = useState<Period>("today");
+
+  const many = isOwner && Boolean(lists) && shops.length > 1;
+  const pick = many && scope !== HERE && (scope === ALL || shops.some((s) => s.id === scope)) ? scope : HERE;
 
   const views: Snapshot[] = useMemo(() => {
     if (!snap) return [];
-    if (scope === "all" && lists && isOwner) return shops.map((s) => viewOf(lists, s.id)).filter((v): v is Snapshot => Boolean(v));
+    if (pick === ALL && lists) return shops.map((s) => viewOf(lists, s.id)).filter((v): v is Snapshot => Boolean(v));
+    if (pick !== HERE && lists && pick !== snap.shop.id) {
+      const v = viewOf(lists, pick);
+      return v ? [v] : [snap];
+    }
     return [snap];
-  }, [snap, lists, shops, scope, isOwner]);
+  }, [snap, lists, shops, pick]);
 
   const people = useMemo(() => {
     if (!snap || !isOwner) return [];
@@ -59,10 +70,18 @@ export function SummaryPanel({ className, compact }: { className?: string; compa
     });
   }, [views, who]);
 
+  /** all shops: one line per shop for the chosen period */
+  const perShop = useMemo(() => {
+    if (pick !== ALL) return [];
+    const r = calendarRange(period);
+    return views.map((v) => ({ shop: v.shop, s: periodSummary(v, r, { staffId: who || null }) }));
+  }, [views, pick, period, who]);
+
   if (!snap || !rows.length) return null;
   const s = rows.map((r) => r.sales);
   const pu = rows.map((r) => r.purchases);
   const mine = session?.kind === "worker";
+  const shownName = pick === ALL ? t("sum.allShops", { n: views.length }) : views[0]?.shop.name ?? snap.shop.name;
   const table = (cols: number[]) => {
     const line = (label: string, values: number[], opts: { tone?: string; count?: boolean; bold?: boolean } = {}) => (
       <tr className={cx(opts.bold && "bg-ink-50/70 dark:bg-white/[0.03]")}>
@@ -109,20 +128,67 @@ export function SummaryPanel({ className, compact }: { className?: string; compa
       </TableWrap>
     );
   };
+
+  const shopsTable = () => {
+    const total = perShop.map((x) => x.s).reduce(add);
+    const cell = (v: number, tone?: string, bold?: boolean) => (
+      <TD align="end" className={cx("tnum text-[12px]", bold ? "font-extrabold" : "font-bold", tone)}>{money(v)}</TD>
+    );
+    const row = (name: React.ReactNode, x: PeriodSummary, bold = false) => (
+      <>
+        <TD className={cx("text-[12px]", bold ? "font-extrabold" : "font-bold text-ink-700 dark:text-ink-200")}>{name}</TD>
+        {cell(x.sales.total, undefined, true)}
+        {cell(x.sales.cash + x.sales.card, "text-emerald-600 dark:text-emerald-400", bold)}
+        {cell(x.sales.credit, "text-amber-600 dark:text-amber-400", bold)}
+        {cell(x.purchases.total, undefined, true)}
+        {cell(x.purchases.cash + x.purchases.bank, "text-emerald-600 dark:text-emerald-400", bold)}
+        {cell(x.purchases.credit, "text-rose-600 dark:text-rose-400", bold)}
+      </>
+    );
+    return (
+      <div className="mt-3">
+        <div className="mb-2 flex flex-wrap items-center gap-2">
+          <p className="flex items-center gap-1.5 text-[12px] font-extrabold text-ink-800 dark:text-ink-100"><Icon name="store" size={14} />{t("sum.byShop")}</p>
+          <Segmented className="ms-auto" size="sm" value={period} onChange={setPeriod}
+            options={PERIODS.map((p) => ({ value: p, label: t(`sum.${p}`) }))} />
+        </div>
+        <TableWrap>
+          <thead>
+            <tr>
+              <TH>{t("shops.shop")}</TH>
+              <TH align="end">{t("sum.sales")}</TH>
+              <TH align="end">{t("sum.paidNow")}</TH>
+              <TH align="end">{t("sum.credit")}</TH>
+              <TH align="end">{t("sum.purchases")}</TH>
+              <TH align="end">{t("sum.paidNow")}</TH>
+              <TH align="end">{t("sum.credit")}</TH>
+            </tr>
+          </thead>
+          <tbody>
+            {perShop.map((x) => <tr key={x.shop.id}>{row(x.shop.name, x.s)}</tr>)}
+            <tr className="bg-ink-50/70 dark:bg-white/[0.03]">{row(t("sum.total"), total, true)}</tr>
+          </tbody>
+        </TableWrap>
+        <p className="mt-1.5 text-[10.5px] font-bold text-ink-400">{t("sum.paidNowHint")}</p>
+      </div>
+    );
+  };
+
   return (
     <SectionCard icon="chart" className={className}
       title={mine ? t("sum.mine") : t("sum.title")}
-      sub={mine ? t("sum.mineSub") : scope === "all" ? t("sum.allShops", { n: views.length }) : snap.shop.name}
+      sub={mine ? t("sum.mineSub") : shownName}
       action={isOwner ? (
         <div className="flex flex-wrap items-center gap-1.5">
-          {shops.length > 1 ? (
-            <Select className="h-8 w-auto py-0 text-[11px]" value={scope} onChange={(e) => setScope(e.target.value === "all" ? "all" : "shop")}>
-              <option value="shop">{snap.shop.name}</option>
-              <option value="all">{t("sum.allShopsShort")}</option>
+          {many ? (
+            <Select className="h-8 w-auto py-0 text-[11px]" value={pick === snap.shop.id ? HERE : pick} onChange={(e) => setScope(e.target.value)} aria-label={t("shops.shop")}>
+              <option value={HERE}>{snap.shop.name}</option>
+              {shops.filter((x) => x.id !== snap.shop.id).map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
+              <option value={ALL}>{t("sum.allShopsShort")}</option>
             </Select>
           ) : null}
           {people.length ? (
-            <Select className="h-8 w-auto py-0 text-[11px]" value={who} onChange={(e) => setWho(e.target.value)}>
+            <Select className="h-8 w-auto py-0 text-[11px]" value={who} onChange={(e) => setWho(e.target.value)} aria-label={t("pos.seller")}>
               <option value="">{t("sum.everyone")}</option>
               {people.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
             </Select>
@@ -135,6 +201,7 @@ export function SummaryPanel({ className, compact }: { className?: string; compa
         {table([PERIODS.indexOf(period)])}
       </div>
       <div className="hidden sm:block">{table([0, 1, 2])}</div>
+      {pick === ALL && perShop.length ? shopsTable() : null}
       <p className="mt-2 text-[10.5px] font-bold text-ink-400">{t("sum.note")}{isOwner ? <> · <Link className="underline" href="/reports">{t("rep.title")}</Link></> : null}</p>
     </SectionCard>
   );

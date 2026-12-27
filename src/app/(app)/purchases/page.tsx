@@ -1,7 +1,7 @@
 "use client";
 
 import { decimalInput, round2, sum2 } from "@/lib/money";
-import React, { useCallback, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useI18n } from "@/lib/i18n";
 import { useStore } from "@/lib/store";
 import { PageBody, PageHead, SectionCard } from "@/components/Page";
@@ -11,12 +11,16 @@ import { MARGIN_PRESETS, cartTotals, costFor, factorFor, isAdHoc, lineFrom, line
 import { InvoiceScan, type ScanApplied } from "@/components/InvoiceScan";
 import { rangeFor, kpis, ratios } from "@/lib/metrics";
 import { FAMILIES, UNITS, unitSymbol } from "@/lib/units";
-import type { CartLine, Product, Supplier } from "@/lib/types";
+import { DepartmentSelect, useDepartmentName } from "@/components/Departments";
+import { invoiceDepartment, isRealDepartment, startDepartment } from "@/lib/departments";
+import { MIXED_DEPARTMENTS, type CartLine, type Product, type Supplier } from "@/lib/types";
 
 export default function PurchasesPage() {
   const { t, money, num, pct, date } = useI18n();
   const { snap, upsert, remove, recordPurchase, recordPayment, notify, isOwner } = useStore();
-  const [open, setOpen] = useState(false);
+  const deptName = useDepartmentName();
+  /** the new-purchase window: "" closed, "new", or "scan" (opened on the invoice photo) */
+  const [open, setOpen] = useState<"" | "new" | "scan">("");
   const [payFor, setPayFor] = useState<Supplier | null>(null);
   const [stmtFor, setStmtFor] = useState<Supplier | null>(null);
   const [editSup, setEditSup] = useState<Supplier | "new" | null>(null);
@@ -24,6 +28,22 @@ export default function PurchasesPage() {
   const [freeOpen, setFreeOpen] = useState(false);
 
   const k = useMemo(() => (snap ? { ...kpis(snap, rangeFor("month")), ...ratios(snap, rangeFor("month")) } : null), [snap]);
+
+  /* deep link: /purchases?scan=1 opens a new purchase on the invoice photo (dashboard, palette) */
+  const ready = Boolean(snap);
+  useEffect(() => {
+    if (!ready || typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("scan") !== "1") return;
+    const frame = requestAnimationFrame(() => {
+      setOpen("scan");
+      // opened once: a reload of the page does not open it again
+      params.delete("scan");
+      const rest = params.toString();
+      window.history.replaceState(window.history.state, "", `${window.location.pathname}${rest ? `?${rest}` : ""}`);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [ready]);
   if (!snap || !k) return <div className="grid h-full place-items-center text-sm font-bold text-ink-400">{t("common.loading")}</div>;
 
   const purchases = [...snap.purchases].sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
@@ -38,7 +58,8 @@ export default function PurchasesPage() {
         actions={
           <>
             <Button variant="outline" size="sm" icon="cash" onClick={() => setFreeOpen(true)}>{t("free.purchase")}</Button>
-            <Button size="sm" icon="plus" onClick={() => (snap.suppliers.length ? setOpen(true) : setEditSup("new"))}>{t("pur.new")}</Button>
+            <Button variant="outline" size="sm" icon="camera" onClick={() => setOpen("scan")}>{t("scan.short")}</Button>
+            <Button size="sm" icon="plus" onClick={() => (snap.suppliers.length ? setOpen("new") : setEditSup("new"))}>{t("pur.new")}</Button>
           </>
         }
       />
@@ -66,6 +87,7 @@ export default function PurchasesPage() {
                             <span className="tnum text-[12px] font-extrabold text-ink-900 dark:text-white">{p.ref}</span>
                             <span className="truncate text-[12px] font-bold text-ink-500 dark:text-ink-300">{p.supplierName ?? "—"}</span>
                             <Badge tone={p.status === "paid" ? "mint" : p.status === "partial" ? "amber" : "rose"}>{p.status === "paid" ? t("pos.payCash") : p.status === "partial" ? t("pos.paySplit") : t("pos.credit")}</Badge>
+                            {p.categoryId ? <Badge tone={p.categoryId === MIXED_DEPARTMENTS ? "indigo" : "slate"}>{deptName(p.categoryId)}</Badge> : null}
                           </span>
                           <span className="tnum block text-[10.5px] font-bold text-ink-400">
                             {date(p.createdAt, "datetime")} · {items.length} {t("pur.items")} · {p.staffName ?? ""} · {p.device ?? ""}
@@ -86,6 +108,7 @@ export default function PurchasesPage() {
                                   {i.name}
                                   {isAdHoc(i.productId) ? <span className="ms-1 rounded-md bg-amber-100 px-1.5 py-0.5 text-[9px] font-extrabold text-amber-700 dark:bg-amber-500/20 dark:text-amber-300">{t("free.badge")}</span> : null}
                                 </span>
+                                {p.categoryId === MIXED_DEPARTMENTS && i.categoryId ? <span className="shrink-0 truncate text-[10px] font-extrabold text-ink-400">{deptName(i.categoryId)}</span> : null}
                                 <span className="tnum text-[11px] font-bold text-ink-500">{num(i.displayQty, 2)} {unitSymbol(i.unit)} × {money(i.price)}</span>
                                 <span className="tnum w-20 text-end text-[11.5px] font-extrabold">{money(i.total)}</span>
                               </div>
@@ -144,7 +167,7 @@ export default function PurchasesPage() {
         </div>
       </PageBody>
 
-      {open ? <PurchaseBuilder onClose={() => setOpen(false)} /> : null}
+      {open ? <PurchaseBuilder startScan={open === "scan"} onClose={() => setOpen("")} /> : null}
       {freeOpen ? <FreePurchaseModal onClose={() => setFreeOpen(false)} /> : null}
 
       {payFor ? (
@@ -167,7 +190,7 @@ export default function PurchasesPage() {
             notify(t("set.saved"));
             const wasNew = editSup === "new";
             setEditSup(null);
-            if (wasNew) setOpen(true);
+            if (wasNew) setOpen("new");
           }} />
       ) : null}
     </div>
@@ -226,7 +249,7 @@ const purchaseBlocked = (total: number, supplier: Supplier | null, cash: string,
   return !supplier && paid !== round2(total);
 };
 
-function PurchaseBuilder({ onClose }: { onClose: () => void }) {
+function PurchaseBuilder({ onClose, startScan }: { onClose: () => void; startScan?: boolean }) {
   const { t, money, num, lang } = useI18n();
   const { snap, recordPurchase, openProduct, notify } = useStore();
   const [freeLineOpen, setFreeLineOpen] = useState(false);
@@ -239,7 +262,10 @@ function PurchaseBuilder({ onClose }: { onClose: () => void }) {
   const [note, setNote] = useState("");
   const [supplierRef, setSupplierRef] = useState("");
   const [invoiceDate, setInvoiceDate] = useState("");
-  const [scanOpen, setScanOpen] = useState(false);
+  const [scanOpen, setScanOpen] = useState(Boolean(startScan));
+  /** the invoice's department: "" not chosen yet, MIXED_DEPARTMENTS, or a department id */
+  const [dept, setDept] = useState("");
+  const deptName = useDepartmentName();
   const freeRef = useRef<HTMLInputElement>(null);
   const [freeAmount, setFreeAmount] = useState("");
   const [freeMargin, setFreeMargin] = useState<number>(snap?.shop.defaultMargin ?? 15);
@@ -252,9 +278,9 @@ function PurchaseBuilder({ onClose }: { onClose: () => void }) {
       costPrice: amount, sellPrice: sellFromMargin(amount, m), kind: "purchase",
     });
     if (!p) return;
-    setLines((ls) => [...ls, { ...lineFrom(p, { unit, qty, price: amount }), noMerge: true, free: true }]);
+    setLines((ls) => [...ls, { ...lineFrom(p, { unit, qty, price: amount }), noMerge: true, free: true, categoryId: startDepartment(p, dept) }]);
     notify(`${money(amount * qty)} · ${t("free.sellComputed")} ${money(sellFromMargin(amount, m))}`);
-  }, [openProduct, t, money, notify, freeMargin]);
+  }, [openProduct, t, money, notify, freeMargin, dept]);
 
   /** Enter = add the amount as a new purchase line, clear, stay on the next line. */
   const submitFreeLine = useCallback(() => {
@@ -280,10 +306,25 @@ function PurchaseBuilder({ onClose }: { onClose: () => void }) {
   }).slice(0, 8);
 
   const freeLines = lines.filter((l) => l.free);
+  /** the department a line goes to: chosen on the line or by the invoice, else its product's own */
+  const lineDept = (l: CartLine) => (l.categoryId !== undefined ? l.categoryId : snap.products.find((x) => x.id === l.productId)?.categoryId ?? null);
+  const derived = invoiceDepartment(lines.map(lineDept));
+  // the department is asked when the app cannot know it: open amounts, new items, products without one
+  const needDept = Boolean(snap.categories.some((c) => isRealDepartment(c.id))) && lines.some((l) => !isRealDepartment(lineDept(l)));
+  const deptMissing = needDept && !dept;
+  const pickDept = (d: string) => {
+    setDept(d);
+    // lines whose product has no department of its own follow the invoice
+    setLines((ls) => ls.map((l) => {
+      const p = snap.products.find((x) => x.id === l.productId);
+      if (isRealDepartment(p?.categoryId)) return l;
+      return { ...l, categoryId: isRealDepartment(d) ? d : d === MIXED_DEPARTMENTS ? l.categoryId : undefined };
+    }));
+  };
 
   const addProduct = (p: Product) => {
     const unit = p.conversions[0]?.unit ?? p.baseUnit;
-    setLines((l) => [...l, lineFrom(p, { unit, qty: 1, price: costFor(p, unit) })]);
+    setLines((l) => [...l, { ...lineFrom(p, { unit, qty: 1, price: costFor(p, unit) }), categoryId: startDepartment(p, dept) }]);
     setQ("");
   };
 
@@ -298,10 +339,10 @@ function PurchaseBuilder({ onClose }: { onClose: () => void }) {
       if (l.productId) {
         const p = snap.products.find((x) => x.id === l.productId);
         if (!p) continue;
-        made.push(lineFrom(p, { unit: l.unit && unitOptions(p).includes(l.unit) ? l.unit : p.baseUnit, qty: l.qty, price: l.unitPrice }));
+        made.push({ ...lineFrom(p, { unit: l.unit && unitOptions(p).includes(l.unit) ? l.unit : p.baseUnit, qty: l.qty, price: l.unitPrice }), categoryId: startDepartment(p, dept) });
       } else {
         const p = openProduct({ name: l.name, unit: "piece", costPrice: l.unitPrice, sellPrice: sellFromMargin(l.unitPrice, freeMargin), kind: "purchase" });
-        if (p) made.push({ ...lineFrom(p, { unit: "piece", qty: l.qty, price: l.unitPrice }), noMerge: true, free: true });
+        if (p) made.push({ ...lineFrom(p, { unit: "piece", qty: l.qty, price: l.unitPrice }), noMerge: true, free: true, categoryId: startDepartment(p, dept) });
       }
     }
     setLines((ls) => [...ls, ...made]);
@@ -310,6 +351,7 @@ function PurchaseBuilder({ onClose }: { onClose: () => void }) {
 
   const save = () => {
     if (!lines.length) { notify(t("pur.items"), "warn"); return; }
+    if (deptMissing) { notify(t("dept.pickFirst"), "warn"); return; }
     if (blocked) { notify(t("pur.needSupplierCredit"), "warn"); return; }
     const res = recordPurchase({
       lines, discount: Number(discount || 0), supplierId: supplier?.id ?? null, supplierName: supplier?.name ?? null,
@@ -326,7 +368,7 @@ function PurchaseBuilder({ onClose }: { onClose: () => void }) {
       footer={
         <>
           <Button variant="ghost" onClick={onClose}>{t("common.cancel")}</Button>
-          <Button icon="check" size="lg" onClick={save} disabled={!lines.length || blocked}>
+          <Button icon="check" size="lg" onClick={save} disabled={!lines.length || blocked || deptMissing}>
             {t("pur.receive")} · {money(totals.total)}
           </Button>
         </>
@@ -340,6 +382,14 @@ function PurchaseBuilder({ onClose }: { onClose: () => void }) {
               <option value="">{t("common.none")}</option>
               {snap.suppliers.map((s) => <option key={s.id} value={s.id}>{s.name} — {s.balance < 0 ? `${t("led.advance")} ${money(-s.balance)}` : `${t("led.debt")} ${money(s.balance)}`}</option>)}
             </Select>
+          </Field>
+          <Field label={t("dept.ofInvoice")}
+            hint={deptMissing ? <span className="text-amber-700 dark:text-amber-300">{t("dept.pickFirst")}</span>
+              : dept === MIXED_DEPARTMENTS ? t("dept.mixedHint")
+                : isRealDepartment(dept) ? t("dept.oneHint", { name: deptName(dept) })
+                  : lines.length && derived ? t("dept.derived", { name: deptName(derived) }) : t("dept.pickHint")}>
+            <DepartmentSelect value={dept} onChange={pickDept} mixed placeholder={`— ${t("dept.choose")} —`}
+              className={cx(deptMissing && "border-amber-400 ring-4 ring-amber-400/20")} />
           </Field>
           <div className="grid grid-cols-2 gap-2">
             <Field label={`${t("scan.invoiceNo")} (${t("common.optional")})`}>
@@ -407,7 +457,10 @@ function PurchaseBuilder({ onClose }: { onClose: () => void }) {
             )}
           </div>
           {freeLineOpen ? (
-            <FreePurchaseModal onClose={() => setFreeLineOpen(false)} onAddLine={(l) => { setLines((ls) => [...ls, { ...l, noMerge: true, free: true }]); setFreeLineOpen(false); }} />
+            <FreePurchaseModal onClose={() => setFreeLineOpen(false)} onAddLine={(l) => {
+              setLines((ls) => [...ls, { ...l, noMerge: true, free: true, categoryId: startDepartment(snap.products.find((x) => x.id === l.productId), dept) }]);
+              setFreeLineOpen(false);
+            }} />
           ) : null}
 
           {q ? (
@@ -469,6 +522,18 @@ function PurchaseBuilder({ onClose }: { onClose: () => void }) {
                           = {num(l.displayQty * l.factor, 3)} {unitSymbol(p.baseUnit)} · {t("inv.stock")} {num(p.stock, 2)} → {num(p.stock + l.displayQty * l.factor, 2)}
                         </p>
                       ) : null}
+                      {dept === MIXED_DEPARTMENTS ? (
+                        <div className="mt-1.5 flex items-center gap-1.5">
+                          <span className="shrink-0 text-[10px] font-extrabold text-ink-500 dark:text-ink-300">{t("inv.category")}</span>
+                          <DepartmentSelect size="sm" className="min-w-0 flex-1" value={lineDept(l) ?? ""} none
+                            onChange={(id) => setLines((ls) => ls.map((x) => (x.id === l.id ? { ...x, categoryId: id || null } : x)))} />
+                        </div>
+                      ) : (
+                        <span className={cx("mt-1 inline-flex rounded-md px-1.5 py-0.5 text-[10px] font-extrabold",
+                          isRealDepartment(dept) && lineDept(l) !== dept ? "bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-200" : "bg-ink-100 text-ink-600 dark:bg-white/10 dark:text-ink-200")}>
+                          {deptName(lineDept(l))}
+                        </span>
+                      )}
                     </li>
                   );
                 })}
@@ -518,6 +583,7 @@ function FreePurchaseModal({ onClose, onAddLine }: { onClose: () => void; onAddL
   const [unit, setUnit] = useState("unit_service");
   const [paidCash, setPaidCash] = useState("");
   const [paidBank, setPaidBank] = useState("");
+  const [dept, setDept] = useState("");
   if (!snap) return null;
 
   const q = Number(qty || 0);
@@ -534,7 +600,7 @@ function FreePurchaseModal({ onClose, onAddLine }: { onClose: () => void; onAddL
       costPrice: p, sellPrice: sellFromMargin(p, margin), kind: "purchase",
     });
     if (!prod) return null;
-    return lineFrom(prod, { unit, qty: q, price: p });
+    return { ...lineFrom(prod, { unit, qty: q, price: p }), categoryId: startDepartment(prod, dept) };
   };
 
   const submit = () => {
@@ -628,6 +694,9 @@ function FreePurchaseModal({ onClose, onAddLine }: { onClose: () => void; onAddL
 
         {!onAddLine ? (
           <div className="space-y-2 rounded-2xl border border-ink-100 p-3 dark:border-white/10">
+            <Field label={t("dept.ofInvoice")} hint={t("dept.freeHint")}>
+              <DepartmentSelect value={dept} onChange={setDept} placeholder={t("dept.open")} />
+            </Field>
             <Field label={`${t("pur.supplier")} (${t("common.optional")})`}>
               <Select value={supplierId} onChange={(e) => setSupplierId(e.target.value)}>
                 <option value="">{t("common.none")}</option>

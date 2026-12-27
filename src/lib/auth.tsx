@@ -13,7 +13,7 @@ import {
 } from "firebase/auth";
 import { ADMIN_URL, fb } from "@/lib/firebase";
 import { useI18n } from "@/lib/i18n";
-import { changeOwnPassword, isWorkerEmail, workerEmail } from "@/lib/workers";
+import { changeOwnPassword, isWorkerEmail, verifyLogin, workerEmail } from "@/lib/workers";
 
 /**
  * `verified` = the owner proved the inbox is theirs. The Firestore rules accept
@@ -85,6 +85,11 @@ export type AuthApi = {
   signIn: (email: string, password: string) => Promise<void>;
   /** a worker signs in with the user name the owner gave him and his store's code */
   signInWorker: (username: string, password: string, storeCode: string) => Promise<void>;
+  /**
+   * Checks a sign-in (e-mail and password) without changing who is signed in here; returns its uid.
+   * Throws the sign-in error (auth/invalid-credential, auth/network-request-failed…).
+   */
+  checkLogin: (email: string, password: string) => Promise<string>;
   /** the signed-in account changes its own password */
   changePassword: (current: string, next: string) => Promise<void>;
   /**
@@ -135,6 +140,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const signInWorker = useCallback(async (username: string, password: string, storeCode: string) => {
     await signInWithEmailAndPassword(fb().auth, workerEmail(username, storeCode), password);
   }, []);
+  const checkLogin = useCallback((email: string, password: string) => verifyLogin(email, password), []);
   const changePassword = useCallback(async (current: string, next: string) => {
     const u = fb().auth.currentUser;
     if (!u) throw Object.assign(new Error("signed out"), { code: "auth/user-not-found" });
@@ -191,8 +197,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const value = useMemo<AuthApi>(
-    () => ({ ready, user, signIn, signInWorker, changePassword, confirmOwnerPassword, signUp, resetPassword, resendConfirmation, refresh, inspectEmailCode, applyEmailCode, setNewPassword, signOut }),
-    [ready, user, signIn, signInWorker, changePassword, confirmOwnerPassword, signUp, resetPassword, resendConfirmation, refresh, inspectEmailCode, applyEmailCode, setNewPassword, signOut],
+    () => ({ ready, user, signIn, signInWorker, checkLogin, changePassword, confirmOwnerPassword, signUp, resetPassword, resendConfirmation, refresh, inspectEmailCode, applyEmailCode, setNewPassword, signOut }),
+    [ready, user, signIn, signInWorker, checkLogin, changePassword, confirmOwnerPassword, signUp, resetPassword, resendConfirmation, refresh, inspectEmailCode, applyEmailCode, setNewPassword, signOut],
   );
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }

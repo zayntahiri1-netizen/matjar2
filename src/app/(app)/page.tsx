@@ -7,7 +7,7 @@ import { useStore } from "@/lib/store";
 import { PageBody, PageHead, SectionCard } from "@/components/Page";
 import { Badge, Button, Card, EmptyState, Icon, Progress, StatTile, cx } from "@/components/ui";
 import { BarChart, Donut, RatioBar, Sparkline, TrendChart } from "@/components/charts";
-import { capital, dailySeries, deadStock, expirySoon, kpis, lowStock, monthlySeries, productStats, rangeFor, ratios, staffStats } from "@/lib/metrics";
+import { capital, dailySeries, deadStock, expirySoon, kpis, lowStock, monthlySeries, periodSummary, productStats, rangeFor, ratios, staffStats } from "@/lib/metrics";
 import { unitSymbol } from "@/lib/units";
 import { InvoiceSheet } from "@/components/InvoiceSheet";
 import { buildAlerts, SEVERITY_TONE } from "@/lib/alerts";
@@ -35,6 +35,7 @@ export default function DashboardPage() {
     const kPrev = kpis(snap, { from: prev.from - (prev.to - prev.from), to: prev.from, label: "" });
     return {
       r, k, kPrev,
+      flow: periodSummary(snap, r),
       cap: capital(snap),
       ratio: ratios(snap, r),
       series: chartMode === "daily" ? dailySeries(snap, period === "today" ? 14 : 30) : monthlySeries(snap, 6),
@@ -67,7 +68,8 @@ export default function DashboardPage() {
     );
   }
 
-  const { k, cap, ratio, series } = data;
+  const { k, cap, ratio, series, flow } = data;
+  const periodName = t(`rep.${period}`);
   const trendPct = data.kPrev.revenue > 0 ? ((k.revenue - data.kPrev.revenue) / data.kPrev.revenue) * 100 : 0;
 
   return (
@@ -93,13 +95,29 @@ export default function DashboardPage() {
       />
 
       <PageBody>
-        {/* KPI row */}
-        <div className="grid grid-cols-2 gap-2.5 sm:gap-3 xl:grid-cols-4">
+        {/* KPI row: profit and cash now, then what was sold and bought in the period (total · cash · credit) */}
+        <div className="grid grid-cols-2 gap-2.5 sm:gap-3 lg:grid-cols-3">
           <StatTile big icon="trend" tone="mint" label={period === "today" ? t("kpi.profitToday") : t("kpi.profitMonth")}
             value={money(k.netProfit)} trend={trendPct}
             sub={`${t("rep.revenue")} ${money(k.revenue)} · ${t("kpi.invoices")} ${num(k.invoices, 0)}`} />
           <StatTile big icon="wallet" tone="teal" label={t("kpi.liquidity")} value={money(cap.liquidity)}
             sub={`${t("kpi.drawer")} ${money(cap.drawer)} · ${t("kpi.bank")} ${money(cap.bank)}`} />
+          <FlowTile icon="cart" tone="sky" href="/sales"
+            label={period === "today" ? t("dash.salesToday") : t("dash.salesIn", { p: periodName })}
+            total={flow.sales.total} count={flow.sales.invoices}
+            parts={[
+              { label: t("dash.partCash"), value: flow.sales.cash, color: "#10b981" },
+              { label: t("pos.card"), value: flow.sales.card, color: "#0ea5e9", optional: true },
+              { label: t("dash.partCredit"), value: flow.sales.credit, color: "#f59e0b" },
+            ]} />
+          <FlowTile icon="truck" tone="indigo" href="/purchases"
+            label={period === "today" ? t("dash.purchasesToday") : t("dash.purchasesIn", { p: periodName })}
+            total={flow.purchases.total} count={flow.purchases.invoices}
+            parts={[
+              { label: t("dash.partCash"), value: flow.purchases.cash, color: "#10b981" },
+              { label: t("dash.partBank"), value: flow.purchases.bank, color: "#6366f1", optional: true },
+              { label: t("dash.partCredit"), value: flow.purchases.credit, color: "#f43f5e" },
+            ]} />
           <StatTile big icon="bank" tone="indigo" label={t("kpi.capital")} value={money(cap.capital)}
             sub={`${t("kpi.stockValue")} ${money(cap.stockValue)}`} />
           <StatTile big icon="book" tone={cap.netDebt >= 0 ? "gold" : "rose"} label={t("kpi.netDebt")} value={money(cap.netDebt)}
@@ -192,6 +210,7 @@ export default function DashboardPage() {
               {[
                 { href: "/pos", icon: "cart" as const, label: t("act.newSale"), tone: "from-brand-600 to-mint-500 text-white" },
                 { href: "/purchases", icon: "truck" as const, label: t("act.newPurchase"), tone: "from-indigo-600 to-indigo-400 text-white" },
+                { href: "/purchases?scan=1", icon: "camera" as const, label: t("scan.short"), tone: "from-sky-600 to-sky-400 text-white" },
                 { href: "/pos?free=1", icon: "cash" as const, label: t("free.sale"), tone: "from-gold-500 to-amber-300 text-ink-900" },
                 { href: "/ledger", icon: "book" as const, label: t("act.collect"), tone: "from-amber-500 to-amber-300 text-ink-900" },
                 { href: "/expenses", icon: "wallet" as const, label: t("act.expense"), tone: "from-rose-600 to-rose-400 text-white" },
@@ -418,6 +437,49 @@ export default function DashboardPage() {
   );
 }
 
+/**
+ * Sales or purchases of the period: the total, then how it was paid (cash, card / bank, credit)
+ * as a bar and as amounts. Opens the sales or purchases page.
+ */
+function FlowTile({ icon, tone, label, total, count, parts, href }: {
+  icon: "cart" | "truck"; tone: "sky" | "indigo"; label: string; total: number; count: number; href: string;
+  parts: { label: string; value: number; color: string; optional?: boolean }[];
+}) {
+  const { t, money, num } = useI18n();
+  const shown = parts.filter((x) => !x.optional || Math.abs(x.value) > 0.004);
+  const sumAbs = shown.reduce((a, x) => a + Math.max(0, x.value), 0);
+  const tones = {
+    sky: "from-sky-500/15 to-sky-500/5 text-sky-700 dark:text-sky-300",
+    indigo: "from-indigo-500/15 to-indigo-500/5 text-indigo-700 dark:text-indigo-300",
+  };
+  return (
+    <Link href={href}
+      className="group relative block overflow-hidden rounded-2xl border border-ink-100 bg-white p-3.5 text-start shadow-card transition hover:-translate-y-0.5 hover:shadow-pop dark:border-white/[0.07] dark:bg-ink-900/70">
+      <div className={cx("absolute inset-x-0 top-0 h-16 bg-gradient-to-b opacity-70", tones[tone])} />
+      <div className="relative flex items-start justify-between gap-2">
+        <span className={cx("grid size-11 place-items-center rounded-xl bg-white/80 shadow-sm dark:bg-ink-900/80", tones[tone])}>
+          <Icon name={icon} size={22} />
+        </span>
+        <span className="tnum rounded-lg bg-white/80 px-1.5 py-0.5 text-[11px] font-bold text-ink-500 dark:bg-ink-900/80 dark:text-ink-300">{t("dash.invoicesN", { n: num(count, 0) })}</span>
+      </div>
+      <p className="relative mt-2.5 truncate text-[11px] font-bold tracking-wide text-ink-500 dark:text-ink-300">{label}</p>
+      <p className="relative tnum mt-0.5 text-2xl font-extrabold text-ink-900 sm:text-3xl dark:text-white">{money(total)}</p>
+      <div className="relative mt-2 flex h-1.5 w-full overflow-hidden rounded-full bg-ink-100 dark:bg-white/10" aria-hidden>
+        {sumAbs > 0 ? shown.map((x) => (x.value > 0 ? <span key={x.label} style={{ width: `${(x.value / sumAbs) * 100}%`, background: x.color }} /> : null)) : null}
+      </div>
+      <div className="relative mt-1.5 space-y-0.5">
+        {shown.map((x) => (
+          <p key={x.label} className="flex items-center gap-1.5 text-[11.5px]">
+            <span className="size-2 shrink-0 rounded-full" style={{ background: x.color }} />
+            <span className="min-w-0 flex-1 truncate font-bold text-ink-500 dark:text-ink-300">{x.label}</span>
+            <span className="tnum shrink-0 font-extrabold text-ink-900 dark:text-white">{money(x.value)}</span>
+          </p>
+        ))}
+      </div>
+    </Link>
+  );
+}
+
 function EqTile({ label, value, detail, sign, tone, icon, big }: { label: string; value: string; detail: string; sign: string; tone: string; icon: "wallet" | "box" | "users" | "truck" | "bank"; big?: boolean }) {
   const tones: Record<string, string> = {
     teal: "border-brand-200 bg-brand-50/70 text-brand-800 dark:border-brand-500/25 dark:bg-brand-500/10 dark:text-brand-200",
@@ -464,10 +526,11 @@ function MiniRow({ label, value, tone }: { label: string; value: string; tone?: 
 function WorkerHome({ name, can }: { name: string; can: (p: "canPurchase" | "canManageDebt" | "canManageStock" | "canExpense") => boolean }) {
   const { t, date } = useI18n();
   const { snap } = useStore();
-  const links: { href: string; icon: "cart" | "receipt" | "truck" | "book" | "box" | "wallet"; label: string; show: boolean }[] = [
+  const links: { href: string; icon: "cart" | "receipt" | "truck" | "book" | "box" | "wallet" | "camera"; label: string; show: boolean }[] = [
     { href: "/pos", icon: "cart", label: t("nav.pos"), show: true },
     { href: "/sales", icon: "receipt", label: t("dash.sales"), show: true },
     { href: "/purchases", icon: "truck", label: t("nav.purchases"), show: can("canPurchase") },
+    { href: "/purchases?scan=1", icon: "camera", label: t("scan.short"), show: can("canPurchase") },
     { href: "/ledger", icon: "book", label: t("nav.ledger"), show: can("canManageDebt") },
     { href: "/inventory", icon: "box", label: t("nav.inventory"), show: can("canManageStock") },
     { href: "/expenses", icon: "wallet", label: t("nav.expenses"), show: can("canExpense") },

@@ -12,12 +12,12 @@ import { storeHref } from "@/lib/site";
 import { BillingBar } from "./Billing";
 import type { Perms } from "@/lib/types";
 import { capital } from "@/lib/metrics";
-import { AccountSheet, ShopSwitcher } from "./AccountMenu";
+import { AccountSheet, ShopSwitcher, SwitchAccount } from "./AccountMenu";
 import { Notifications } from "./Notifications";
 import { CommandPalette } from "./CommandPalette";
 import { Icon, type IconName } from "./Icon";
 import { Logo, Wordmark } from "./Logo";
-import { Badge, Button, IconButton, Keypad, Modal, Segmented, Sheet, cx } from "./ui";
+import { Badge, Button, IconButton, Modal, Segmented, Sheet, cx } from "./ui";
 
 /** `perm`: a worker sees the page only with that permission; `owner`: never for workers. */
 type NavItem = { href: string; key: string; icon: IconName; tone?: string; perm?: keyof Perms; owner?: boolean; platform?: boolean };
@@ -48,7 +48,7 @@ const navFor = (path: string) => NAV.filter((n) => n.href !== "/").find((n) => p
 
 export function Shell({ children }: { children: React.ReactNode }) {
   const { t, lang, dir, setLang, currency, setCurrency, numbering, setNumbering, onboarded, setOnboarded, detected, applyDetected, money } = useI18n();
-  const { status, pending, lastSync, device, setDevice, snap, currentStaffId, setCurrentStaff, syncNow, notify, isOwner, can, session } = useStore();
+  const { status, pending, lastSync, device, setDevice, snap, currentStaffId, syncNow, notify, isOwner, can, session } = useStore();
   const path = usePathname();
   const [accountOpen, setAccountOpen] = useState(false);
   const tenant = useTenant();
@@ -58,10 +58,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
   const blocked = Boolean(here && (!navAllowed(here, isOwner, can) || (here.platform && !platform)));
   const [moreOpen, setMoreOpen] = useState(false);
   const [langOpen, setLangOpen] = useState(false);
-  const [staffOpen, setStaffOpen] = useState(false);
-  const [pinFor, setPinFor] = useState<string | null>(null);
-  const [pin, setPin] = useState("");
-  const [pinError, setPinError] = useState(false);
+  const [switchOpen, setSwitchOpen] = useState(false);
   const [theme, setTheme] = useState<"light" | "dark">("light");
   const [viewMode, setViewMode] = useState<"auto" | "phone" | "tablet" | "desktop">("auto");
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -186,8 +183,8 @@ export function Shell({ children }: { children: React.ReactNode }) {
               {who?.emoji ?? "👤"}
             </span>
             <span className="min-w-0 flex-1">
-              <span className="block truncate text-[12px] font-extrabold text-white">{who?.name ?? t("pos.selectStaff")}</span>
-              <span className="block truncate text-[10px] text-ink-300">{who ? `${t(`staff.${who.role}`)} · ${snap?.shop.name ?? ""}` : t("pos.enterPin")}</span>
+              <span className="block truncate text-[12px] font-extrabold text-white">{who?.name ?? t("wk.account")}</span>
+              <span className="block truncate text-[10px] text-ink-300">{who ? `${t(`staff.${who.role}`)} · ${snap?.shop.name ?? ""}` : snap?.shop.name ?? ""}</span>
             </span>
             <Icon name="logout" size={15} className="text-ink-400" />
           </button>
@@ -361,52 +358,8 @@ export function Shell({ children }: { children: React.ReactNode }) {
         </div>
       </Sheet>
 
-      {/* ── Staff picker ─────────────────────────────────────────── */}
-      <Modal open={staffOpen && isOwner} onClose={() => setStaffOpen(false)} title={t("pos.selectStaff")} sub={t("staff.ownerNote")} size="sm" icon="users">
-        <div className="space-y-2">
-          {(snap?.staff ?? []).filter((s) => s.active !== false && !s.uid).map((s) => (
-            <button key={s.id} onClick={() => { setStaffOpen(false); setPinFor(s.id); setPin(""); setPinError(false); }}
-              className={cx("flex w-full items-center gap-3 rounded-2xl border p-3 text-start transition hover:border-brand-400", s.id === currentStaffId ? "border-brand-500 bg-brand-50 dark:bg-brand-500/10" : "border-ink-200 dark:border-white/10")}>
-              <span className="grid size-11 place-items-center rounded-xl text-xl" style={{ background: `${s.color}22` }}>{s.emoji ?? "👤"}</span>
-              <span className="min-w-0 flex-1">
-                <span className="block truncate text-sm font-extrabold text-ink-900 dark:text-white">{s.name}</span>
-                <span className="block text-[11px] font-bold text-ink-400">{t(`staff.${s.role}`)} · PIN ••••</span>
-              </span>
-              {s.id === currentStaffId ? <Badge tone="mint" icon="check">{t("staff.active")}</Badge> : <Icon name="lock" size={16} className="text-ink-300" />}
-            </button>
-          ))}
-        </div>
-      </Modal>
-
-      {/* ── PIN pad ──────────────────────────────────────────────── */}
-      <Modal open={Boolean(pinFor)} onClose={() => setPinFor(null)} title={t("pos.enterPin")} size="sm" icon="lock">
-        <div className="mx-auto max-w-[280px]">
-          <div className="mb-4 flex justify-center gap-2.5">
-            {[0, 1, 2, 3].map((i) => (
-              <span key={i} className={cx("size-3.5 rounded-full border-2 transition", pin.length > i ? "border-brand-500 bg-brand-500 scale-110" : "border-ink-300 dark:border-white/20")} />
-            ))}
-          </div>
-          {pinError ? <p className="mb-3 text-center text-xs font-extrabold text-rose-600">{t("pos.wrongPin")}</p> : null}
-          <Keypad
-            enterLabel={t("pos.confirm")}
-            onKey={(k) => { setPinError(false); setPin((p) => (p.length < 4 ? p + k : p)); }}
-            onBack={() => setPin((p) => p.slice(0, -1))}
-            onEnter={() => {
-              const s = snap?.staff.find((x) => x.id === pinFor);
-              if (s && s.pin === pin) {
-                setCurrentStaff(s.id);
-                setPinFor(null);
-                notify(`${s.emoji ?? ""} ${s.name}`);
-              } else {
-                setPinError(true);
-                setPin("");
-              }
-            }}
-          />
-        </div>
-      </Modal>
-
-      <AccountSheet open={accountOpen} onClose={() => setAccountOpen(false)} onPickStaff={() => setStaffOpen(true)} />
+      <AccountSheet open={accountOpen} onClose={() => setAccountOpen(false)} onSwitch={() => setSwitchOpen(true)} />
+      <SwitchAccount open={switchOpen} onClose={() => setSwitchOpen(false)} />
 
       <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} />
 

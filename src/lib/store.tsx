@@ -17,6 +17,7 @@ import { emptyJournal, pendingOps, type PendingOp, type SyncJournal } from "@/li
 import { SyncEngine, type Access, type EngineStatus, type SavedState, type Setup } from "@/lib/sync/engine";
 import { firestoreRemote, type Remote, type Scope } from "@/lib/sync/remote";
 import { idbDel, idbGet, idbSet } from "@/lib/sync/idb";
+import { invoiceDepartment, lineDepartment } from "@/lib/departments";
 import { OWNER_PERMS } from "@/lib/seed-perms";
 import { useTenant } from "@/lib/tenant";
 import { usable } from "@/lib/billing";
@@ -243,8 +244,8 @@ export type StoreApi = {
   updateLine: (tabId: string, lineId: string, patch: Partial<CartLine>) => void;
   removeLine: (tabId: string, lineId: string) => void;
   clearTab: (tabId: string) => void;
+  /** the seller: the signed-in worker's staff row, or the owner's */
   currentStaffId: string | null;
-  setCurrentStaff: (id: string | null) => void;
   upsert: (entity: Entity, data: Record<string, unknown>, auditSummary?: string) => void;
   remove: (entity: Entity, id: string, auditSummary?: string) => void;
   recordSale: (input: SaleInput) => SaleResult | null;
@@ -259,6 +260,11 @@ export type StoreApi = {
    */
   correctPartyBalance: (partyType: "customer" | "supplier", partyId: string) => { from: number; to: number } | null;
   recordExpense: (p: { category: string; amount: number; method: "cash" | "bank"; note?: string }) => void;
+  /**
+   * Moves products to a department (null: none). Only the department field is sent, so a stock change
+   * made meanwhile on another device is kept. Returns how many moved (0 when not allowed).
+   */
+  moveToCategory: (productIds: string[], categoryId: string | null, auditSummary?: string) => number;
   /** Creates (or reuses) a real catalogue product for an open amount, so a free-price
    *  sale/purchase affects inventory, reports, staff stats and ratios exactly like a normal item. */
   openProduct: (input: { name?: string; unit?: string; sellPrice?: number; costPrice?: number; kind?: "sale" | "purchase" }) => Product | null;
@@ -296,6 +302,14 @@ export type StoreApi = {
    *  it stops and reports them unless `force`: they then stay saved on this device for this account
    *  and are sent at its next sign-in here. */
   signOut: (opts?: { force?: boolean }) => Promise<{ signedOut: boolean; unsent: number }>;
+  /**
+   * Another account takes over this device without signing out first: a seller with his user name
+   * (in this store) or the owner with his e-mail, and the password. The password is checked before
+   * anything changes. What this account did stays on the device (its copy and anything not sent
+   * yet), so switching back is quick and loses nothing. Needs internet.
+   */
+  switchAccount: (who: { kind: "worker"; username: string; password: string } | { kind: "owner"; email: string; password: string }) =>
+    Promise<{ ok: true; unsent: number } | { ok: false; error: string }>;
   account: { email: string | null; username: string | null } | null;
   /** worker account state on a worker device */
   memberState: "none" | "loading" | "ok" | "missing" | "inactive";
@@ -337,7 +351,6 @@ export function StoreProvider({ children, remote: remoteFactory, memberSource }:
   const tabsRef = useRef<SaleTab[]>([]);
   const setTabs = useCallback((next: SaleTab[]) => { tabsRef.current = next; setTabsState(next); }, []);
   const [activeTabId, setActiveTabId] = useState<string>("");
-  const [pickedStaffId, setPickedStaffId] = useState<string | null>(null);
   const [toast, setToast] = useState<StoreApi["toast"]>(null);
   const [chosenShop, setChosenShop] = useState<string | null>(null);
   const [member, setMember] = useState<{ uid: string; m: Member | null; loaded: boolean } | null>(null);
@@ -487,7 +500,8 @@ export function StoreProvider({ children, remote: remoteFactory, memberSource }:
       setTabs([first]);
       setActiveTabId(first.id);
     }
-    setPickedStaffId(readLS<string | null>(LS.staff, null));
+    // earlier versions kept a seller picked with a PIN: the seller is now the signed-in account
+    removeLS(LS.staff);
     setChosenShop(readLS<string | null>(LS.shop, null));
     setOnline(navigator.onLine !== false);
 
@@ -564,7 +578,13 @@ export function StoreProvider({ children, remote: remoteFactory, memberSource }:
   }, [auth.ready, sessionKey, engine, remoteFactory]);
 
   /* ── the staff member working on this device ── */
-  const currentStaffId = session?.kind === "worker" ? session.member.staffId : pickedStaffId;
+  // the seller is whoever signed in: a worker's own staff row, or the owner's
+  const ownerStaffId = useMemo(() => {
+    if (session?.kind !== "owner" || !lists) return null;
+    const here = snap?.shop.id ?? null;
+    return (lists.staff.find((x) => x.role === "owner" && !x.uid && x.shopId === here) ?? lists.staff.find((x) => x.role === "owner" && !x.uid))?.id ?? null;
+  }, [session, lists, snap?.shop.id]);
+  const currentStaffId = session?.kind === "worker" ? session.member.staffId : ownerStaffId;
 
   /** Everything a mutation needs, read synchronously (nothing while the subscription does not allow changes). */
   const ctx = useCallback(() => {
@@ -574,13 +594,12 @@ export function StoreProvider({ children, remote: remoteFactory, memberSource }:
     const v = viewOf(L, shopIdRef.current);
     if (!v) return null;
     const s = sessionRef.current;
-    const staffId = s?.kind === "worker" ? s.member.staffId : pickedStaffId;
-    const st: Staff | null = v.staff.find((x) => x.id === staffId)
-      ?? (s?.kind === "worker"
-        ? ({ id: s.member.staffId, name: s.member.name, role: s.member.role } as Staff)
-        : v.staff.find((x) => x.role === "owner") ?? v.staff[0] ?? null);
+    // the seller of every row is the signed-in account: the worker, or the owner's own staff row
+    const st: Staff | null = s?.kind === "worker"
+      ? v.staff.find((x) => x.id === s.member.staffId) ?? ({ id: s.member.staffId, name: s.member.name, role: s.member.role } as Staff)
+      : v.staff.find((x) => x.role === "owner" && !x.uid) ?? L.staff.find((x) => x.role === "owner" && !x.uid) ?? v.staff.find((x) => x.role === "owner") ?? v.staff[0] ?? null;
     return { L, v, shop: v.shop, by: s?.uid ?? null, st, tag: refTag(s), at: new Date().toISOString(), worker: s?.kind === "worker" };
-  }, [pickedStaffId, refuse]);
+  }, [refuse]);
 
   const auditRow = useCallback(
     (action: string, entity: string, entityId: string | null, summary: string) => {
@@ -874,6 +893,8 @@ export function StoreProvider({ children, remote: remoteFactory, memberSource }:
       if ((excess > 0 || credit > 0) && !supplier) return null; // a debt (or a payment on one) needs the supplier
       const ref = nextRef("PUR", v.purchases.map((p) => p.ref), c.tag, 4);
       const purchaseId = uid("pur");
+      // the department of each line (its product's own, or the one chosen on the form)
+      const deptOf = input.lines.map((l) => lineDepartment(l, v.products.find((p) => p.id === l.productId)));
       const purchase = {
         id: purchaseId, shopId: shop.id, ref, supplierId: supplier?.id ?? null, supplierName: supplier?.name ?? input.supplierName ?? null,
         staffId: st?.id ?? null, staffName: st?.name ?? null, subtotal: T.subtotal, discount: T.discount, total: T.total,
@@ -881,12 +902,18 @@ export function StoreProvider({ children, remote: remoteFactory, memberSource }:
         status: credit > 0 ? (invoiceCash + invoiceBank > 0 ? "partial" : "credit") : "paid",
         note: input.note ?? null, device, createdAt: at, updatedAt: at, by,
         supplierRef: input.supplierRef?.trim() || null, invoiceDate: input.invoiceDate || null,
+        categoryId: invoiceDepartment(deptOf.map((d) => d.dept)),
       };
       const items = input.lines.map((l, k) => ({
         id: uid("pit"), shopId: shop.id, purchaseId, productId: l.productId, name: l.name,
         qty: lineBaseQty(l), displayQty: round3(l.displayQty), unit: l.unit, factor: l.factor,
-        price: round6(l.price), total: T.lineTotals[k], updatedAt: at, by,
+        price: round6(l.price), total: T.lineTotals[k], categoryId: deptOf[k].dept, updatedAt: at, by,
       }));
+      // a catalogue product given another department on its line moves there (a worker needs the stock right)
+      const s0 = sessionRef.current;
+      const mayMove = s0?.kind !== "worker" || Boolean(s0.member.perms.canManageStock);
+      const moveTo = new Map<string, string>();
+      if (mayMove) input.lines.forEach((l, k) => { if (deptOf[k].move && deptOf[k].dept) moveTo.set(l.productId, deptOf[k].dept!); });
       // weighted average cost (CMUP): old stock at its cost + this delivery at what it really cost
       // (after the invoice discount), per base unit
       const got = new Map<string, { qty: number; value: number }>();
@@ -903,7 +930,10 @@ export function StoreProvider({ children, remote: remoteFactory, memberSource }:
         const cost = g.qty > 0
           ? (old > 0 ? (old * p.costPrice + g.value) / (old + g.qty) : g.value / g.qty)
           : p.costPrice;
-        return { ...p, stock: round3(p.stock + g.qty), purchasedQty: round3(p.purchasedQty + g.qty), costPrice: round6(cost), updatedAt: at };
+        return {
+          ...p, stock: round3(p.stock + g.qty), purchasedQty: round3(p.purchasedQty + g.qty), costPrice: round6(cost),
+          categoryId: moveTo.get(p.id) ?? p.categoryId, updatedAt: at,
+        };
       });
       const sup = supplier && (credit > 0 || excess > 0)
         ? { ...supplier, balance: round2(supplier.balance + credit - excess), updatedAt: at }
@@ -919,16 +949,52 @@ export function StoreProvider({ children, remote: remoteFactory, memberSource }:
       next = putRows(next, "products", products);
       if (sup) next = putRows(next, "suppliers", [sup]);
       if (excessPays.length) next = putRows(next, "payments", excessPays);
+      // a moved product's copies in the other shops of a shared catalogue move too
+      const mirrored: SyncOp[] = [];
+      for (const p of products) {
+        if (!moveTo.has(p.id)) continue;
+        const m = mirrorOps(next, "products", p as unknown as Row, at);
+        next = m.next;
+        mirrored.push(...m.ops);
+      }
       persist(next);
       queue({ id: purchaseId, entity: "purchases", action: "upsert", data: purchase as unknown as Row, at, device });
       for (const it of items) queue({ id: it.id, entity: "purchaseItems", action: "upsert", data: it as unknown as Row, at, device });
-      for (const p of products) queue(counterOp("products", p, ["stock", "purchasedQty", "costPrice"], at));
+      for (const p of products) queue(counterOp("products", p, moveTo.has(p.id) ? ["stock", "purchasedQty", "costPrice", "categoryId"] : ["stock", "purchasedQty", "costPrice"], at));
+      for (const op of mirrored) queue(op);
       if (sup) queue(counterOp("suppliers", sup, ["balance"], at));
       for (const pay of excessPays) queue({ id: pay.id, entity: "payments", action: "upsert", data: pay as unknown as Row, at, device });
-      auditRow("create", "purchases", purchaseId, `شراء ${ref} من ${purchase.supplierName ?? "—"} بقيمة ${T.total}${excess > 0 ? ` · فائض ${excess} خُصم من الدين القديم` : ""}`);
+      auditRow("create", "purchases", purchaseId, `شراء ${ref} من ${purchase.supplierName ?? "—"} بقيمة ${T.total}${excess > 0 ? ` · فائض ${excess} خُصم من الدين القديم` : ""}${moveTo.size ? ` · نُقل ${moveTo.size} صنف إلى قسمه` : ""}`);
       return { purchaseId, ref, total: T.total, credit, excess };
     },
-    [ctx, device, persist, queue, auditRow, counterOp],
+    [ctx, device, persist, queue, auditRow, counterOp, mirrorOps],
+  );
+
+  /* ── departments ── */
+  const moveToCategory = useCallback<StoreApi["moveToCategory"]>(
+    (productIds, categoryId, auditSummary) => {
+      const c = ctx();
+      if (!c || !productIds.length) return 0;
+      const s0 = sessionRef.current;
+      if (s0?.kind === "worker" && !s0.member.perms.canManageStock) return 0;
+      const want = new Set(productIds);
+      const moved = c.v.products
+        .filter((p) => want.has(p.id) && (p.categoryId ?? null) !== (categoryId ?? null))
+        .map((p) => ({ ...p, categoryId, updatedAt: c.at }));
+      if (!moved.length) return 0;
+      let next = putRows(c.L, "products", moved);
+      const ops: SyncOp[] = moved.map((p) => counterOp("products", p, ["categoryId"], c.at));
+      for (const p of moved) {
+        const m = mirrorOps(next, "products", p as unknown as Row, c.at);
+        next = m.next;
+        ops.push(...m.ops);
+      }
+      persist(next);
+      for (const op of ops) queue(op);
+      if (auditSummary) auditRow("update", "products", null, auditSummary);
+      return moved.length;
+    },
+    [ctx, persist, queue, auditRow, counterOp, mirrorOps],
   );
 
   /* ── payments / expenses / shifts ── */
@@ -1286,11 +1352,6 @@ export function StoreProvider({ children, remote: remoteFactory, memberSource }:
     writeLS(LS.device, d);
   }, []);
 
-  const setCurrentStaff = useCallback((id: string | null) => {
-    setPickedStaffId(id);
-    writeLS(LS.staff, id);
-  }, []);
-
   /* ── cloud: sync, resets, restore, first set-up, sign-out ── */
   const syncNow = useCallback(async () => {
     await engine.push();
@@ -1360,10 +1421,9 @@ export function StoreProvider({ children, remote: remoteFactory, memberSource }:
       // an open sale must not keep lines of products that no longer exist
       const tab = blankTab("فاتورة 1", uid("tab"), null);
       persistTabs([tab], tab.id);
-      if (pickedStaffId && !fresh.staff.some((x) => x.id === pickedStaffId)) setCurrentStaff(null);
     }
     notify("تم مسح البيانات · متجر فارغ");
-  }, [engine, ownerOnly, notify, device, persistTabs, pickedStaffId, setCurrentStaff]);
+  }, [engine, ownerOnly, notify, device, persistTabs]);
 
   const replaceSnapshot = useCallback(async (s: Lists, password: string) => {
     await ownerOnly(password);
@@ -1401,11 +1461,45 @@ export function StoreProvider({ children, remote: remoteFactory, memberSource }:
       if (!unsent) removeLS(LS.journal(who));
       if (s?.kind === "worker") removeLS(LS.member(who));
     }
-    setPickedStaffId(null);
-    removeLS(LS.staff);
     await auth.signOut();
     return { signedOut: true, unsent };
   }, [engine, auth, user]);
+
+  const switchAccount = useCallback<StoreApi["switchAccount"]>(async (who) => {
+    if (typeof navigator !== "undefined" && navigator.onLine === false) return { ok: false, error: "wk.err.offline" };
+    const { authErrorKey } = await import("@/lib/auth");
+    const { normalizeUsername, workerEmail } = await import("@/lib/workers");
+    if (who.kind === "worker" && !normalizeUsername(who.username)) return { ok: false, error: "wk.err.userShort" };
+    const email = who.kind === "worker" ? workerEmail(who.username) : who.email.trim();
+    // 1) the password first, in a separate sign-in: a wrong one leaves this account as it is
+    let target: string;
+    try {
+      target = await auth.checkLogin(email, who.password);
+    } catch (e) {
+      const key = authErrorKey(e);
+      // a seller types a user name, not an e-mail
+      return { ok: false, error: who.kind === "worker" && key === "auth.err.credentials" ? "wk.err.credentials" : key };
+    }
+    const s = sessionRef.current;
+    if (s && target === s.uid) return { ok: true, unsent: 0 };
+    // 2) what is waiting is sent (a few seconds at most); what is left stays saved for this account here
+    const left = () => engine.journal.outbox.length + engine.journal.inflight.reduce((a, b) => a + b.ops.length, 0);
+    if (left()) await Promise.race([engine.push(), new Promise((r) => setTimeout(r, 6000))]);
+    const unsent = left();
+    // 3) this account leaves the screen; its copy and its journal stay on the device for its next turn
+    sessionRef.current = null; // clearing must not overwrite this account's saved journal
+    engine.clearLocal();
+    // 4) the other account signs in (the app then opens its own data)
+    try {
+      await auth.signIn(email, who.password);
+    } catch (e) {
+      // the check passed a moment ago: only the network can fail here. The sign-in screen shows
+      // (this account's copy is still on the device for when it signs in again).
+      await auth.signOut().catch(() => undefined);
+      return { ok: false, error: authErrorKey(e) };
+    }
+    return { ok: true, unsent };
+  }, [engine, auth]);
 
   /* ── worker accounts (owner) ── */
   const saveWorker = useCallback<StoreApi["saveWorker"]>(async (w) => {
@@ -1558,16 +1652,16 @@ export function StoreProvider({ children, remote: remoteFactory, memberSource }:
       snap, lists: ownerLists, shops, shopId: shownShopId, setShopId, addShop, session, isOwner, can,
       status, pending, lastSync, device, setDevice, tabs, activeTabId, setActiveTab: setActiveTabId,
       newTab, closeTab, renameTab, updateTab, addLine, updateLine, removeLine, clearTab,
-      currentStaffId, setCurrentStaff, upsert, remove, recordSale, recordPurchase, recordPayment, correctPartyBalance,
-      recordExpense, openProduct, openShift, closeShift, voidSale, recordReturn, returnable, syncNow, resetDemo, resetEmpty,
-      replaceSnapshot, toast, notify, access, setup, startStore, signOut, account, memberState, saveWorker,
+      currentStaffId, upsert, remove, recordSale, recordPurchase, recordPayment, correctPartyBalance,
+      recordExpense, openProduct, moveToCategory, openShift, closeShift, voidSale, recordReturn, returnable, syncNow, resetDemo, resetEmpty,
+      replaceSnapshot, toast, notify, access, setup, startStore, signOut, switchAccount, account, memberState, saveWorker,
       billingMode, paywall, setPaywall,
     }),
     [snap, ownerLists, shops, shownShopId, setShopId, addShop, session, isOwner, can, status, pending, lastSync, device, setDevice,
       tabs, activeTabId, newTab, closeTab, renameTab, updateTab, addLine, updateLine, removeLine, clearTab, currentStaffId,
-      setCurrentStaff, upsert, remove, recordSale, recordPurchase, recordPayment, correctPartyBalance, recordExpense, openProduct, openShift,
+      upsert, remove, recordSale, recordPurchase, recordPayment, correctPartyBalance, recordExpense, openProduct, moveToCategory, openShift,
       closeShift, voidSale, recordReturn, returnable, syncNow, resetDemo, resetEmpty, replaceSnapshot, toast, notify, access,
-      setup, startStore, signOut, account, memberState, saveWorker, billingMode, paywall, setPaywall],
+      setup, startStore, signOut, switchAccount, account, memberState, saveWorker, billingMode, paywall, setPaywall],
   );
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;

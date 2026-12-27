@@ -263,17 +263,52 @@ html[lang="ar"] body {
 }
 /* a 58 mm printer prints 48 mm: one size smaller, so a price and its amount stay on one line */
 .escpos-render.receipt-58 .print-area {
-  font-size: 10px;
+  font-size: calc(10px * var(--rcp-scale, 1));
 }
 .receipt-58 .print-area,
 #print-root.receipt-58 .print-area {
   max-width: 58mm;
-  font-size: 11px;
+  font-size: calc(11px * var(--rcp-scale, 1));
 }
 .receipt-80 .print-area,
 #print-root.receipt-80 .print-area {
   max-width: 80mm;
-  font-size: 12px;
+  font-size: calc(12px * var(--rcp-scale, 1));
+}
+/* the invoice's text (components/Receipt.tsx): a plain sans-serif that thermal printers print cleanly
+   (Tahoma on Windows, Noto on phones), in the weight and size chosen in Settings → Invoice */
+.receipt-text {
+  font-family: Tahoma, "Segoe UI", Arial, "Noto Sans Arabic", "Noto Naskh Arabic", "IBM Plex Sans Arabic", system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+  --rcp-scale: 1;
+}
+.receipt-text.rcp-s-s {
+  --rcp-scale: 0.9;
+}
+.receipt-text.rcp-s-l {
+  --rcp-scale: 1.15;
+}
+.receipt-text.rcp-w-normal {
+  font-weight: 400;
+}
+.receipt-text.rcp-w-normal .rcp-strong {
+  font-weight: 700;
+}
+.receipt-text.rcp-w-bold {
+  font-weight: 700;
+}
+.receipt-text.rcp-w-bold .rcp-strong {
+  font-weight: 800;
+  -webkit-text-stroke: 0.3px currentColor;
+}
+/* fonts stop at bold: a thin outline of the letters' own colour makes them thicker still */
+.receipt-text.rcp-w-heavy {
+  font-weight: 800;
+  -webkit-text-stroke: 0.35px currentColor;
+}
+.receipt-text.rcp-w-heavy .rcp-strong {
+  font-weight: 900;
+  -webkit-text-stroke: 0.6px currentColor;
 }
 
 /* ── public store page (/store) ── */
