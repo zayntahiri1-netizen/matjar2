@@ -18,8 +18,6 @@ export type ReceiptSale = Pick<Sale,
   | "tendered" | "paidCash" | "paidCard" | "paidCredit" | "device"> & { couponCode?: string | null };
 export type ReceiptItem = Pick<SaleItem, "id" | "name" | "displayQty" | "unit" | "price" | "discount" | "total"> & { variant?: string | null };
 
-const LINE = "--------------------------------";
-
 /** "Keep this invoice: 10% off your next purchase…" — the lines of a coupon, for paper and for sharing. */
 export function useCouponLines() {
   const { t, money, date, num } = useI18n();
@@ -58,38 +56,38 @@ export function Receipt({ shop, sale, items, change = 0, toDebt = 0, coupon, wid
         {shop.address?.trim() ? <p className="text-center">{shop.address.trim()}</p> : null}
         {shop.phone?.trim() ? <p className="text-center">{shop.phone.trim()}</p> : null}
         {shop.receiptHeader?.trim() ? <p className="whitespace-pre-wrap text-center">{shop.receiptHeader.trim()}</p> : null}
-        <p className="my-1.5 text-center">{LINE}</p>
+        <div className="rcp-line my-1.5" />
         <p>{t("common.ref")}: {sale.ref}</p>
         <p>{date(sale.createdAt, "datetime")}</p>
         <p>{t("pos.customer")}: {sale.customerName ?? t("pos.walkIn")}</p>
         {sale.staffName ? <p>{t("pos.seller")}: {sale.staffName}</p> : null}
-        <p className="my-1.5">{LINE}</p>
+        <div className="rcp-line my-1.5" />
         {items.map((l) => (
           <div key={l.id} className="mb-1">
             <p>{l.name}{l.variant ? ` · ${l.variant}` : ""}</p>
             <p className="flex justify-between gap-2">
-              <span>{num(l.displayQty, 3)} {unitSymbol(l.unit)} × {unitPrice(l.price)}{l.discount > 0 ? ` −${money(l.discount)}` : ""}</span>
-              <span>{money(l.total)}</span>
+              <span className="min-w-0">{num(l.displayQty, 3)} {unitSymbol(l.unit)} × {unitPrice(l.price)}{l.discount > 0 ? ` −${money(l.discount)}` : ""}</span>
+              <span className="shrink-0 whitespace-nowrap">{money(l.total)}</span>
             </p>
           </div>
         ))}
-        <p className="my-1.5">{LINE}</p>
+        <div className="rcp-line my-1.5" />
         {sale.discount > 0 ? (
           <>
-            <p className="flex justify-between gap-2"><span>{t("pos.subtotal")}</span><span>{money(sale.subtotal)}</span></p>
+            <p className="flex justify-between gap-2"><span className="min-w-0">{t("pos.subtotal")}</span><span className="shrink-0 whitespace-nowrap">{money(sale.subtotal)}</span></p>
             <p className="flex justify-between gap-2">
-              <span>{sale.couponCode ? t("rcp.usedCoupon", { code: sale.couponCode }) : t("pos.discount")}</span><span>−{money(sale.discount)}</span>
+              <span className="min-w-0">{sale.couponCode ? t("rcp.usedCoupon", { code: sale.couponCode }) : t("pos.discount")}</span><span className="shrink-0 whitespace-nowrap">−{money(sale.discount)}</span>
             </p>
           </>
         ) : null}
-        <p className="flex justify-between gap-2 font-extrabold"><span>{t("pos.total")}</span><span>{money(sale.total)}</span></p>
-        {sale.tax > 0 ? <p className="flex justify-between gap-2"><span>{t("pos.tax")} ({t("set.taxIncluded")})</span><span>{money(sale.tax)}</span></p> : null}
-        {sale.tendered && sale.tendered > sale.paidCash ? <p className="flex justify-between gap-2"><span>{t("pos.received")}</span><span>{money(sale.tendered)}</span></p> : null}
-        <p className="flex justify-between gap-2"><span>{t("pos.paid")} ({t("pos.cash")})</span><span>{money(sale.paidCash)}</span></p>
-        {sale.paidCard > 0 ? <p className="flex justify-between gap-2"><span>{t("pos.paid")} ({t("pos.card")})</span><span>{money(sale.paidCard)}</span></p> : null}
-        {sale.paidCredit > 0 ? <p className="flex justify-between gap-2"><span>{t("pos.due")} ({t("pos.credit")})</span><span>{money(sale.paidCredit)}</span></p> : null}
-        {change > 0 ? <p className="flex justify-between gap-2 font-extrabold"><span>{t("pos.change")}</span><span>{money(change)}</span></p> : null}
-        {toDebt > 0 ? <p className="flex justify-between gap-2"><span>{t("pay.toDebtLine")}</span><span>{money(toDebt)}</span></p> : null}
+        <p className="flex justify-between gap-2 font-extrabold"><span className="min-w-0">{t("pos.total")}</span><span className="shrink-0 whitespace-nowrap">{money(sale.total)}</span></p>
+        {sale.tax > 0 ? <p className="flex justify-between gap-2"><span className="min-w-0">{t("pos.tax")} ({t("set.taxIncluded")})</span><span className="shrink-0 whitespace-nowrap">{money(sale.tax)}</span></p> : null}
+        {sale.tendered && sale.tendered > sale.paidCash ? <p className="flex justify-between gap-2"><span className="min-w-0">{t("pos.received")}</span><span className="shrink-0 whitespace-nowrap">{money(sale.tendered)}</span></p> : null}
+        <p className="flex justify-between gap-2"><span className="min-w-0">{t("pos.paid")} ({t("pos.cash")})</span><span className="shrink-0 whitespace-nowrap">{money(sale.paidCash)}</span></p>
+        {sale.paidCard > 0 ? <p className="flex justify-between gap-2"><span className="min-w-0">{t("pos.paid")} ({t("pos.card")})</span><span className="shrink-0 whitespace-nowrap">{money(sale.paidCard)}</span></p> : null}
+        {sale.paidCredit > 0 ? <p className="flex justify-between gap-2"><span className="min-w-0">{t("pos.due")} ({t("pos.credit")})</span><span className="shrink-0 whitespace-nowrap">{money(sale.paidCredit)}</span></p> : null}
+        {change > 0 ? <p className="flex justify-between gap-2 font-extrabold"><span className="min-w-0">{t("pos.change")}</span><span className="shrink-0 whitespace-nowrap">{money(change)}</span></p> : null}
+        {toDebt > 0 ? <p className="flex justify-between gap-2"><span className="min-w-0">{t("pay.toDebtLine")}</span><span className="shrink-0 whitespace-nowrap">{money(toDebt)}</span></p> : null}
 
         {offers ? (
           <div className="my-2 rounded-md border border-dashed border-ink-400 p-1.5 text-center">
@@ -109,7 +107,7 @@ export function Receipt({ shop, sale, items, change = 0, toDebt = 0, coupon, wid
           </div>
         ) : null}
 
-        <p className="my-1.5 text-center">{LINE}</p>
+        <div className="rcp-line my-1.5" />
         <p className="whitespace-pre-wrap text-center">{shop.receiptFooter?.trim() || t("pos.thanks")}</p>
         <p className="mt-1 text-center text-[9px]">Tahiro POS · {sample ? t("rcp.sample") : `${sale.device ?? ""} · ${sale.id.slice(-8)}`}</p>
       </div>

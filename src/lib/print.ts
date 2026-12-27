@@ -5,10 +5,23 @@
  * the receipt anyway. The copy stays until the next print (the Android printer bridge lays the page
  * out after this call returns).
  */
+/**
+ * The printable part of the window on top (the receipt after a sale, a statement…), or else the page's
+ * only printable part (the receipt preview in Settings → Invoice), if any.
+ */
+export function topPrintArea(): HTMLElement | null {
+  if (typeof document === "undefined") return null;
+  const dialogs = [...document.querySelectorAll<HTMLElement>('[role="dialog"]')].reverse();
+  const inDialog = dialogs.map((d) => d.querySelector<HTMLElement>(".print-area")).find(Boolean);
+  if (inDialog) return inDialog;
+  if (dialogs.length) return null;
+  const onPage = [...document.querySelectorAll<HTMLElement>(".print-area")].filter((el) => !el.closest("#print-root"));
+  return onPage.length === 1 ? onPage[0] : null;
+}
+
 export function preparePrint(): void {
   if (typeof document === "undefined") return;
-  const dialogs = [...document.querySelectorAll<HTMLElement>('[role="dialog"]')].reverse();
-  const area = dialogs.map((d) => d.querySelector<HTMLElement>(".print-area")).find(Boolean) ?? null;
+  const area = topPrintArea();
   let root = document.getElementById("print-root");
   if (!area) {
     root?.remove();

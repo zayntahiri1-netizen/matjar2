@@ -240,6 +240,31 @@ html[lang="ar"] body {
     margin: 3mm;
   }
 }
+/* the receipt's dashed separator: as wide as the paper, whatever its width (58 / 80 mm / A4) */
+.rcp-line {
+  border-top: 1px dashed currentColor;
+  height: 0;
+}
+/* direct printing (lib/printing.ts): the receipt drawn for the printer, black on white, full width */
+.escpos-render .print-area {
+  max-width: none !important;
+  width: 100% !important;
+  margin: 0 !important;
+  padding: 0 2px !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  background: #fff !important;
+}
+.escpos-render,
+.escpos-render * {
+  color: #000 !important;
+  border-color: #000 !important;
+}
+/* a 58 mm printer prints 48 mm: one size smaller, so a price and its amount stay on one line */
+.escpos-render.receipt-58 .print-area {
+  font-size: 10px;
+}
 .receipt-58 .print-area,
 #print-root.receipt-58 .print-area {
   max-width: 58mm;

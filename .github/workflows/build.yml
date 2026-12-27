@@ -154,12 +154,38 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: 22
+      - name: Install
+        working-directory: wrappers/desktop
+        shell: bash
+        run: npm install --no-audit --no-fund
+      # direct printing (raw-print.js): a test printer ("Generic / Text Only", its port a file) receives one
+      # RAW job through the real Windows spooler. If this runner cannot install a printer, the check is skipped;
+      # if the printer is there but the bytes do not arrive unchanged, the build stops.
+      - name: Test printer
+        id: printer
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $port = Join-Path $env:RUNNER_TEMP "tahiro-raw.bin"
+          Set-Service -Name Spooler -StartupType Manual -ErrorAction SilentlyContinue
+          Start-Service -Name Spooler
+          Add-PrinterDriver -Name "Generic / Text Only"
+          Add-PrinterPort -Name $port
+          Add-Printer -Name "Tahiro Test" -DriverName "Generic / Text Only" -PortName $port
+          "port=$port" >> $env:GITHUB_OUTPUT
+      - name: Direct printing through the Windows spooler
+        if: steps.printer.outcome == 'success'
+        working-directory: wrappers/desktop
+        shell: bash
+        run: node test-raw-print.js "Tahiro Test" "${{ steps.printer.outputs.port }}"
+      - name: Direct printing check skipped
+        if: steps.printer.outcome != 'success'
+        shell: bash
+        run: echo "::warning::this runner could not install a test printer, so direct printing was not checked on Windows"
       - name: Build installer + portable
         working-directory: wrappers/desktop
         shell: bash
-        run: |
-          npm install --no-audit --no-fund
-          npx electron-builder --win --publish never   # targets from package.json: installer (x64 + 32-bit) and portable
+        run: npx electron-builder --win --publish never   # targets from package.json: installer (x64 + 32-bit) and portable
       - uses: actions/upload-artifact@v6
         with:
           name: windows

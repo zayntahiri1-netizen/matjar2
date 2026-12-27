@@ -1,9 +1,12 @@
 {
   "name": "tahiro-pos-desktop",
   "productName": "Tahiro POS",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Tahiro POS · طاهيرو تاجر — Retail Operating System (desktop shell for Windows, macOS and Linux)",
-  "author": { "name": "Tahiro", "email": "hello@tahiro.app" },
+  "author": {
+    "name": "Tahiro",
+    "email": "hello@tahiro.app"
+  },
   "license": "UNLICENSED",
   "private": true,
   "main": "main.js",
@@ -17,6 +20,9 @@
     "dist:linux": "electron-builder --linux AppImage deb rpm",
     "postinstall": "electron-builder install-app-deps"
   },
+  "dependencies": {
+    "koffi": "2.16.4"
+  },
   "devDependencies": {
     "electron": "^33.2.0",
     "electron-builder": "^25.1.8"
@@ -26,15 +32,46 @@
     "productName": "Tahiro POS",
     "artifactName": "Tahiro-POS-${version}-${os}-${arch}.${ext}",
     "asar": true,
-    "files": ["main.js", "preload.js", "package.json", "build/**/*"],
-    "directories": { "buildResources": "build", "output": "dist" },
+    "npmRebuild": false,
+    "files": [
+      "main.js",
+      "preload.js",
+      "raw-print.js",
+      "package.json",
+      "build/**/*",
+      "!node_modules/koffi/{src,doc,vendor,lib}/**",
+      "!node_modules/koffi/**/*.{md,lib,exp,pdb}"
+    ],
+    "directories": {
+      "buildResources": "build",
+      "output": "dist"
+    },
     "win": {
-      "target": [{ "target": "nsis", "arch": ["x64", "ia32"] }, { "target": "portable", "arch": ["x64"] }],
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64",
+            "ia32"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "files": [
+        "!node_modules/koffi/build/koffi/{darwin,freebsd,linux,musl,openbsd}_*/**"
+      ],
       "icon": "build/icon.ico",
       "publisherName": "Tahiro",
       "requestedExecutionLevel": "asInvoker"
     },
-    "portable": { "artifactName": "Tahiro-POS-Portable-${version}.${ext}" },
+    "portable": {
+      "artifactName": "Tahiro-POS-Portable-${version}.${ext}"
+    },
     "nsis": {
       "artifactName": "Tahiro-POS-Setup-${version}.${ext}",
       "oneClick": false,
@@ -43,18 +80,44 @@
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
       "shortcutName": "Tahiro POS",
-      "installerLanguages": ["ar_SA", "en_US", "fr_FR", "es_ES", "pt_BR", "tr_TR"],
+      "installerLanguages": [
+        "ar_SA",
+        "en_US",
+        "fr_FR",
+        "es_ES",
+        "pt_BR",
+        "tr_TR"
+      ],
       "language": "1033"
     },
     "mac": {
-      "target": [{ "target": "dmg", "arch": ["x64", "arm64"] }, { "target": "zip", "arch": ["x64", "arm64"] }],
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "x64",
+            "arm64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "x64",
+            "arm64"
+          ]
+        }
+      ],
       "icon": "build/icon.icns",
       "category": "public.app-category.business",
       "darkModeSupport": true,
       "minimumSystemVersion": "10.15"
     },
     "linux": {
-      "target": ["AppImage", "deb", "rpm"],
+      "target": [
+        "AppImage",
+        "deb",
+        "rpm"
+      ],
       "icon": "build/icon.png",
       "category": "Office",
       "maintainer": "Tahiro <hello@tahiro.app>",
@@ -67,6 +130,9 @@
         "StartupWMClass": "tahiro-pos"
       }
     },
-    "publish": null
+    "publish": null,
+    "asarUnpack": [
+      "node_modules/koffi/build/**"
+    ]
   }
 }

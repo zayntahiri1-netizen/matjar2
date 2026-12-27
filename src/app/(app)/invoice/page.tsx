@@ -14,7 +14,7 @@ import { Badge, Button, Field, Icon, Input, Segmented, Textarea, Toggle, cx } fr
 import { Receipt, type ReceiptItem, type ReceiptSale } from "@/components/Receipt";
 import { cleanTiers, expiryDay, localDay, ruleDays, tierFor } from "@/lib/coupons";
 import { decimalInput, round2, sum2 } from "@/lib/money";
-import { printNow } from "@/lib/print";
+import { nativePrint } from "@/lib/native";
 import type { CouponRule, Shop } from "@/lib/types";
 
 type TierDraft = { minSpend: string; kind: "pct" | "amount"; value: string; maxDiscount: string; minNext: string };
@@ -245,7 +245,7 @@ function InvoiceSettings({ shop }: { shop: Shop }) {
 
       <div className="lg:sticky lg:top-0 lg:self-start">
         <SectionCard icon="receipt" title={t("rcp.preview")} sub={t("rcp.live")}
-          action={<Button size="xs" variant="outline" icon="printer" onClick={() => printNow()}>{t("pos.print")}</Button>}>
+          action={<Button size="xs" variant="outline" icon="printer" onClick={() => nativePrint()}>{t("pos.print")}</Button>}>
           <div className="space-y-3">
             <div className="rounded-2xl bg-ink-100/70 p-3 dark:bg-black/30">
               <Receipt shop={view} sale={sampleSale} items={sample.items} coupon={sampleCoupon} width={shop.printWidth} sample />

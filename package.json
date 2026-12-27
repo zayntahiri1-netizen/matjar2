@@ -9,13 +9,14 @@
     "start": "npx serve out",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
-    "test": "tsx --tsconfig tsconfig.json --test tests/money.test.ts tests/sync-engine.test.ts tests/store-integration.test.tsx tests/storefront.test.ts tests/email-action.test.ts tests/invoice.test.ts tests/invoice-image.test.ts tests/cart.test.ts tests/coupons.test.ts tests/billing.test.ts tests/subscription-store.test.tsx tests/site.test.ts tests/deploy-script.test.ts tests/native.test.ts",
+    "test": "tsx --tsconfig tsconfig.json --test tests/money.test.ts tests/sync-engine.test.ts tests/store-integration.test.tsx tests/storefront.test.ts tests/email-action.test.ts tests/invoice.test.ts tests/invoice-image.test.ts tests/cart.test.ts tests/coupons.test.ts tests/billing.test.ts tests/subscription-store.test.tsx tests/site.test.ts tests/deploy-script.test.ts tests/native.test.ts tests/escpos.test.ts tests/printing-desktop.test.ts",
     "test:functions": "node --test supabase/tests/*.test.mjs"
   },
   "dependencies": {
     "@types/jsbarcode": "^3.11.4",
     "drizzle-orm": "0.45.2",
     "firebase": "^13.5.1",
+    "html-to-image": "1.11.13",
     "jsbarcode": "^3.12.3",
     "next": "16.4.6",
     "react": "19.2.6",

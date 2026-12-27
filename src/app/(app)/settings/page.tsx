@@ -20,6 +20,7 @@ import { listsFromBackup } from "@/lib/shops";
 import { SignOutButton } from "@/components/AccountMenu";
 import { AiSection, ShopsSection, storefrontUrl } from "@/components/SettingsShops";
 import { printNow } from "@/lib/print";
+import { PrinterSettings } from "@/components/PrinterSettings";
 import { OwnerConfirm } from "@/components/OwnerConfirm";
 import type { Lists } from "@/lib/types";
 
@@ -168,6 +169,9 @@ export default function SettingsPage() {
               </Link>
             </div>
           </SectionCard>
+
+          {/* this computer's receipt printer (direct printing in the Windows program) */}
+          <PrinterSettings shopWidth={shop.printWidth} />
 
           {/* finance */}
           <SectionCard icon="wallet" title={t("dash.equation")} sub={`${t("kpi.capital")} ${money(cap.capital)}`}>

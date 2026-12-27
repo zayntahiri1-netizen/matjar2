@@ -5,6 +5,7 @@
  */
 const { app, BrowserWindow, Menu, dialog, ipcMain, shell, session } = require("electron");
 const path = require("node:path");
+const rawPrint = require("./raw-print");
 
 const TAHIRO_URL = process.env.TAHIRO_URL || "https://matjar1-a6721.web.app/";
 const isDev = !app.isPackaged;
@@ -54,12 +55,43 @@ function createWindow() {
 
 /* ── native capabilities exposed to the web app as window.TahiroDesktop ── */
 ipcMain.handle("tahiro:version", () => app.getVersion());
+// the preload reads the version once, as a plain string (window.TahiroDesktop.version)
+ipcMain.on("tahiro:version-sync", (e) => { e.returnValue = app.getVersion(); });
 ipcMain.handle("tahiro:platform", () => process.platform);
 ipcMain.handle("tahiro:online", () => !require("node:os").networkInterfaces || true);
-ipcMain.handle("tahiro:print", () => win && win.webContents.print({ silent: false, printBackground: true }));
-ipcMain.handle("tahiro:print-silent", (_e, deviceName) =>
-  win && win.webContents.print({ silent: true, printBackground: true, deviceName: deviceName || undefined }));
-ipcMain.handle("tahiro:printers", async () => (await win.webContents.getPrintersAsync?.()) ?? []);
+
+/* printing: each call answers { ok } or { ok: false, error } once the job is handed over */
+const printed = (start) => new Promise((resolve) => {
+  try {
+    start((ok, reason) => resolve(ok ? { ok: true } : { ok: false, error: reason || "failed" }));
+  } catch (err) {
+    resolve({ ok: false, error: String((err && err.message) || err) });
+  }
+});
+const printers = async () => (win ? (await win.webContents.getPrintersAsync?.()) ?? [] : []);
+/** only printers installed on this computer (never a network share given by the page) */
+const isInstalled = async (name) => (await printers()).some((p) => p.name === name);
+
+ipcMain.handle("tahiro:print", () =>
+  win ? printed((done) => win.webContents.print({ silent: false, printBackground: true }, done)) : { ok: false, error: "no window" });
+ipcMain.handle("tahiro:print-silent", async (_e, deviceName) => {
+  if (!win) return { ok: false, error: "no window" };
+  const name = typeof deviceName === "string" ? deviceName : "";
+  if (name && !(await isInstalled(name))) return { ok: false, error: `printer not found: ${name}` };
+  return printed((done) => win.webContents.print({ silent: true, printBackground: true, deviceName: name || undefined }, done));
+});
+ipcMain.handle("tahiro:printers", printers);
+// direct printing (ESC/POS): RAW through a Windows printer, or straight to a network printer
+ipcMain.handle("tahiro:print-raw", async (_e, target, base64) => {
+  try {
+    if (typeof base64 !== "string" || !base64 || base64.length > Math.ceil(rawPrint.MAX_BYTES / 3) * 4) throw new Error("nothing to print");
+    if (target && target.kind === "windows" && !(await isInstalled(target.name))) throw new Error(`printer not found: ${target.name}`);
+    await rawPrint.send(target, Buffer.from(base64, "base64"));
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: String((err && err.message) || err) };
+  }
+});
 ipcMain.handle("tahiro:share", async (_e, text) => {
   if (navigator?.share) return;
   const { clipboard } = require("electron");

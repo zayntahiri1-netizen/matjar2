@@ -6,7 +6,10 @@
  * Plus a hardware barcode-scanner listener (USB/Bluetooth HID + scanner intents).
  */
 import { useEffect } from "react";
-import { preparePrint } from "@/lib/print";
+import { preparePrint, topPrintArea } from "@/lib/print";
+import { loadPrinter } from "@/lib/printer-settings";
+import { printNotice, printText } from "@/lib/print-notice";
+import type { PrintResult } from "@/lib/printing";
 
 /**
  * What a wrapper gives for its version, platform and device:
@@ -76,9 +79,37 @@ export const isStandalone = (): boolean => {
   return Boolean(nav.standalone) || window.matchMedia?.("(display-mode: standalone)").matches === true;
 };
 
-/** Prints through the native thermal-printer bridge when present, else the browser dialog. */
+/** The outcome of a print without the print window, as a notice at the bottom of the screen. */
+function report(r: PrintResult): void {
+  if (r.ok) printNotice(printText("prn.sent"));
+  else printNotice(printText("prn.failed", { e: r.error }), "error");
+}
+
+/**
+ * Prints what is on screen. A receipt follows this device's printer settings (lib/printer-settings.ts):
+ * straight to a receipt printer in ESC/POS, or to one printer through its driver, in the Windows program;
+ * everything else (and every other device) goes through the print window.
+ */
 export function nativePrint(html?: string): boolean {
   preparePrint();
+  const area = topPrintArea();
+  const receipt = area?.closest(".receipt-58, .receipt-80") ? area : null;
+  const desk = typeof window !== "undefined"
+    ? (window as unknown as { TahiroDesktop?: { printRaw?: unknown; printSilent?: unknown } }).TahiroDesktop
+    : undefined;
+  const s = receipt ? loadPrinter() : null;
+  if (receipt && s?.mode === "escpos" && typeof desk?.printRaw === "function") {
+    void import("@/lib/printing")
+      .then((p) => p.printEscPos(receipt, s))
+      .then(report, (e: unknown) => report({ ok: false, error: e instanceof Error ? e.message : String(e) }));
+    return true;
+  }
+  if (receipt && s?.mode === "driver" && typeof desk?.printSilent === "function") {
+    void import("@/lib/printing")
+      .then((p) => p.printDriver(s))
+      .then(report, (e: unknown) => report({ ok: false, error: e instanceof Error ? e.message : String(e) }));
+    return true;
+  }
   const b = bridge();
   if (b?.print) {
     try { b.print(html); return true; } catch { /* fall through */ }
