@@ -2251,14 +2251,16 @@ import { SHOPS } from "./dict-shops";
 import { BILLING } from "./dict-billing";
 import { PRINT } from "./dict-print";
 import { DEPT } from "./dict-dept";
+import { AI } from "./dict-ai";
+import { STOCK } from "./dict-stock";
 
 export const DICT: Record<string, D> = {
-  en: { ...en, ...EXT.en, ...STORE_COPY.en, ...CLOUD.en, ...SHOPS.en, ...BILLING.en, ...PRINT.en, ...DEPT.en },
-  ar: { ...ar, ...EXT.ar, ...STORE_COPY.ar, ...CLOUD.ar, ...SHOPS.ar, ...BILLING.ar, ...PRINT.ar, ...DEPT.ar },
-  fr: { ...fr, ...EXT.fr, ...STORE_COPY.fr, ...CLOUD.fr, ...SHOPS.fr, ...BILLING.fr, ...PRINT.fr, ...DEPT.fr },
-  es: { ...es, ...EXT.es, ...STORE_COPY.es, ...CLOUD.es, ...SHOPS.es, ...BILLING.es, ...PRINT.es, ...DEPT.es },
-  pt: { ...pt, ...EXT.pt, ...STORE_COPY.pt, ...CLOUD.pt, ...SHOPS.pt, ...BILLING.pt, ...PRINT.pt, ...DEPT.pt },
-  tr: { ...tr, ...EXT.tr, ...STORE_COPY.tr, ...CLOUD.tr, ...SHOPS.tr, ...BILLING.tr, ...PRINT.tr, ...DEPT.tr },
+  en: { ...en, ...EXT.en, ...STORE_COPY.en, ...CLOUD.en, ...SHOPS.en, ...BILLING.en, ...PRINT.en, ...DEPT.en, ...AI.en, ...STOCK.en },
+  ar: { ...ar, ...EXT.ar, ...STORE_COPY.ar, ...CLOUD.ar, ...SHOPS.ar, ...BILLING.ar, ...PRINT.ar, ...DEPT.ar, ...AI.ar, ...STOCK.ar },
+  fr: { ...fr, ...EXT.fr, ...STORE_COPY.fr, ...CLOUD.fr, ...SHOPS.fr, ...BILLING.fr, ...PRINT.fr, ...DEPT.fr, ...AI.fr, ...STOCK.fr },
+  es: { ...es, ...EXT.es, ...STORE_COPY.es, ...CLOUD.es, ...SHOPS.es, ...BILLING.es, ...PRINT.es, ...DEPT.es, ...AI.es, ...STOCK.es },
+  pt: { ...pt, ...EXT.pt, ...STORE_COPY.pt, ...CLOUD.pt, ...SHOPS.pt, ...BILLING.pt, ...PRINT.pt, ...DEPT.pt, ...AI.pt, ...STOCK.pt },
+  tr: { ...tr, ...EXT.tr, ...STORE_COPY.tr, ...CLOUD.tr, ...SHOPS.tr, ...BILLING.tr, ...PRINT.tr, ...DEPT.tr, ...AI.tr, ...STOCK.tr },
 };
 
 export const DEFAULT_LANG: Lang = "ar";

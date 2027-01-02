@@ -3,7 +3,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { DICT, LANGS, type Lang } from "./dict";
 import { CURRENCIES, currencyInfo, detectFromHeaders, detectInBrowser, FX } from "./geo";
-import { UNIT_MAP } from "@/lib/units";
+import { UNIT_MAP, setMoneyUnit } from "@/lib/units";
 
 type I18nState = {
   lang: Lang;
@@ -46,6 +46,11 @@ function readCookie(name: string): string | null {
 export function I18nProvider({ children }: { children: React.ReactNode }) {
   const [lang, setLangState] = useState<Lang>("en");
   const [currency, setCurrencyState] = useState("USD");
+  // the money unit (top-up credit) is named after the currency, before anything below draws it
+  useMemo(() => {
+    const info = currencyInfo(currency);
+    setMoneyUnit(info.symbol, { ar: info.ar, en: info.en });
+  }, [currency]);
   const [secondaryCurrency, setSecondary] = useState<string | null>(null);
   const [fxRate, setFxRateState] = useState(1);
   const [numbering, setNumberingState] = useState<"latin" | "arabic">("latin");

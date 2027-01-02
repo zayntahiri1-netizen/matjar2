@@ -78,6 +78,35 @@ export function stockIn(p: Product, unit: string): number {
 /** True for products sold by weight, volume or length (the scale decides the quantity). */
 export const isMeasured = (p: Product) => unitDef(p.baseUnit).family !== "count";
 
+/** True for credit kept in money (phone top-up): its quantity is itself an amount of the currency. */
+export const isMoney = (p: Pick<Product, "baseUnit">) => unitDef(p.baseUnit).family === "money";
+
+/** The small or big unit a weight, volume or length is also said in (kg ↔ g, L ↔ ml, m ↔ cm). */
+const OTHER_SIZE: Record<string, string> = { kg: "g", g: "kg", l: "ml", ml: "l", m: "cm", cm: "m", ton: "kg", quintal: "kg" };
+
+/**
+ * The stock said in every unit the product is counted in: its base unit, each of its packs and,
+ * for a weight or volume, the other size (10 kg of dates = 2 cartons of 5 kg = 10000 g).
+ */
+export function stockViews(p: Product, opts?: { otherSize?: boolean }): { unit: string; qty: number }[] {
+  const out = [{ unit: p.baseUnit, qty: round3(p.stock) }];
+  const seen = new Set<string>([p.baseUnit]);
+  for (const c of p.conversions) {
+    if (!c?.unit || seen.has(c.unit) || !(Number(c.factor) > 0)) continue;
+    seen.add(c.unit);
+    out.push({ unit: c.unit, qty: stockIn(p, c.unit) });
+  }
+  const other = OTHER_SIZE[p.baseUnit];
+  if (opts?.otherSize !== false && other && !seen.has(other)) out.push({ unit: other, qty: stockIn(p, other) });
+  return out;
+}
+
+/** What the stock is worth in money: at its cost (what it cost the shop) and at the selling price. */
+export function stockWorth(p: Pick<Product, "stock" | "costPrice" | "sellPrice">): { cost: number; retail: number } {
+  const q = Math.max(0, p.stock);
+  return { cost: round2(q * (p.costPrice || 0)), retail: round2(q * (p.sellPrice || 0)) };
+}
+
 export function lineFrom(p: Product, opts?: { unit?: string; qty?: number; wholesale?: boolean; variant?: string | null; serial?: string | null; price?: number }): CartLine {
   const unit = opts?.unit ?? p.baseUnit;
   return {
@@ -135,12 +164,17 @@ export function sellOptions(p: Product): SellOption[] {
   const measured = isMeasured(p);
   const base = priceFor(p, p.baseUnit);
   out.push({ kind: "unit", unit: p.baseUnit, factor: 1, price: base, ask: measured });
-  if (measured && base > 0) out.push({ kind: "amount", unit: p.baseUnit, price: base });
+  // credit counted in money is already sold by its amount (20 of credit): no second "amount" way
+  if (measured && base > 0 && !isMoney(p)) out.push({ kind: "amount", unit: p.baseUnit, price: base });
   return out;
 }
 
-/** True when tapping the product should ask how it is sold (more than one way). */
-export const needsSellChoice = (p: Product) => sellOptions(p).length > 1 && (isMeasured(p) || p.conversions.some((c) => Number(c.price) > 0 && Number(c.factor) > 0 && c.unit !== p.baseUnit));
+/**
+ * True when tapping the product should ask how it is sold (more than one way), and always for
+ * credit counted in money: the cashier types how much credit (a tap must not add 1 dirham of it).
+ */
+export const needsSellChoice = (p: Product) =>
+  isMoney(p) || (sellOptions(p).length > 1 && (isMeasured(p) || p.conversions.some((c) => Number(c.price) > 0 && Number(c.factor) > 0 && c.unit !== p.baseUnit)));
 
 /** Quantity bought for an amount at a unit price (3 decimals: grams of a kg product). */
 export const qtyForAmount = (amount: number, price: number) => (price > 0 ? round3(amount / price) : 0);

@@ -265,8 +265,13 @@ export type CartLine = {
   /** open-amount line: never merged, always a brand-new line on Enter */
   noMerge?: boolean;
   free?: boolean;
-  /** sold by amount: the customer asked for this many MAD; displayQty = amount / price */
+  /**
+   * sold by amount: the customer asked for this many MAD; displayQty = amount / price.
+   * Purchases: the money paid for the line (by amount, or a typed line total) — the line is worth exactly it.
+   */
   amount?: number | null;
+  /** purchases: the line was entered as an amount of money (100 MAD of dates at 32/kg = 3.125 kg) */
+  byAmount?: boolean;
   /**
    * purchases: the department this line goes to. Unset = its product's own department. A catalogue
    * product given another department here moves to it; an open item keeps its place (only the line says).

@@ -6,7 +6,7 @@
 
 import { roundTo } from "@/lib/money";
 
-export type UnitFamily = "count" | "weight" | "volume" | "length" | "area" | "time";
+export type UnitFamily = "count" | "weight" | "volume" | "length" | "area" | "time" | "money";
 
 export type UnitDef = {
   id: string;
@@ -68,6 +68,11 @@ export const UNITS: UnitDef[] = [
   // ── Area (base = cm²) ────────────────────────────────────
   { id: "cm2", family: "area", factor: 1, symbol: "cm²", n: N("سم مربع", "cm²", "cm²", "cm²", "cm²", "cm²") },
   { id: "m2", family: "area", factor: 10_000, symbol: "m²", n: N("متر مربع", "m²", "m²", "m²", "m²", "m²") },
+
+  // ── Money (base = one unit of the shop's currency) ───────
+  // credit kept and sold as money: phone top-up (400 DH of Maroc Telecom credit), e-wallet balance.
+  // Its symbol and name follow the currency chosen in the settings (setMoneyUnit).
+  { id: "cur", family: "money", factor: 1, symbol: "د.م.", n: N("درهم", "Dirham", "Dirham", "Dírham", "Dirham", "Dirhem") },
 ];
 
 export const UNIT_MAP: Record<string, UnitDef> = Object.fromEntries(UNITS.map((u) => [u.id, u]));
@@ -78,7 +83,22 @@ export const FAMILIES: { id: UnitFamily; n: Record<string, string> }[] = [
   { id: "volume", n: N("السوائل", "Volume", "Volume", "Volumen", "Volume", "Hacim") },
   { id: "length", n: N("الطول", "Length", "Longueur", "Longitud", "Comprimento", "Uzunluk") },
   { id: "area", n: N("المساحة", "Area", "Surface", "Área", "Área", "Alan") },
+  { id: "money", n: N("المال (رصيد)", "Money (credit)", "Argent (crédit)", "Dinero (saldo)", "Dinheiro (saldo)", "Para (bakiye)") },
 ];
+
+/**
+ * The money unit takes the currency of the shop (called by the language/currency provider), so
+ * top-up credit reads "400 د.م." in dirhams and "400 €" in euros, like every amount of the app.
+ */
+export function setMoneyUnit(symbol: string, names: { ar: string; en: string; fr?: string }) {
+  const u = UNIT_MAP.cur;
+  if (!u || !symbol) return;
+  u.symbol = symbol;
+  u.n = N(names.ar, names.en, names.fr ?? names.en, names.en, names.en, names.en);
+}
+
+/** True for a unit counted in money (top-up credit): its quantity is an amount of the currency. */
+export const isMoneyUnit = (id: string) => unitDef(id).family === "money";
 
 export function unitDef(id: string): UnitDef {
   return UNIT_MAP[id] ?? UNIT_MAP.piece;
@@ -124,10 +144,10 @@ export function formatQty(qty: number, unit: string, locale: string, latin = tru
 
 /** Shop-type presets: which unit families matter for which business. */
 export const SHOP_TYPES: { id: string; n: Record<string, string>; emoji: string; units: string[] }[] = [
-  { id: "grocery", emoji: "🛒", n: N("بقالة", "Grocery", "Épicerie", "Tienda", "Mercearia", "Bakkal"), units: ["piece", "kg", "g", "l", "ml", "carton", "box", "bag"] },
+  { id: "grocery", emoji: "🛒", n: N("بقالة", "Grocery", "Épicerie", "Tienda", "Mercearia", "Bakkal"), units: ["piece", "kg", "g", "l", "ml", "carton", "box", "bag", "cur"] },
   { id: "clothing", emoji: "👕", n: N("ملابس", "Clothing", "Vêtements", "Ropa", "Roupas", "Giyim"), units: ["piece", "pair", "set", "dozen", "m", "cm"] },
   { id: "perfume", emoji: "🌸", n: N("عطور", "Perfume", "Parfums", "Perfumes", "Perfumes", "Parfüm"), units: ["ml", "cl", "l", "g", "bottle", "piece"] },
-  { id: "electronics", emoji: "📱", n: N("هواتف وإلكترونيات", "Electronics", "Électronique", "Electrónica", "Eletrônicos", "Elektronik"), units: ["piece", "set", "box", "pair"] },
+  { id: "electronics", emoji: "📱", n: N("هواتف وإلكترونيات", "Electronics", "Électronique", "Electrónica", "Eletrônicos", "Elektronik"), units: ["piece", "set", "box", "pair", "cur"] },
   { id: "hardware", emoji: "🧱", n: N("مواد بناء", "Hardware", "Quincaillerie", "Ferretería", "Materiais", "Hırdavat"), units: ["piece", "m", "m2", "kg", "ton", "bag", "roll"] },
   { id: "herbs", emoji: "🌿", n: N("أعشاب وعطارة", "Herbs", "Herboristerie", "Hierbas", "Ervas", "Bitkisel"), units: ["g", "kg", "piece", "bag"] },
 ];

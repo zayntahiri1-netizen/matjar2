@@ -26,6 +26,7 @@ const PERM_KEYS: { key: keyof Perms; label: string }[] = [
   { key: "canManageStock", label: "staff.canManageStock" },
   { key: "canManageDebt", label: "staff.canManageDebt" },
   { key: "canPurchase", label: "staff.canPurchase" },
+  { key: "canDeletePurchases", label: "staff.canDeletePurchases" },
   { key: "canExpense", label: "staff.canExpense" },
 ];
 

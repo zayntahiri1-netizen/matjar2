@@ -18,6 +18,7 @@ import { SyncEngine, type Access, type EngineStatus, type SavedState, type Setup
 import { firestoreRemote, type Remote, type Scope } from "@/lib/sync/remote";
 import { idbDel, idbGet, idbSet } from "@/lib/sync/idb";
 import { invoiceDepartment, lineDepartment } from "@/lib/departments";
+import { planSaleErase } from "@/lib/sale-delete";
 import { OWNER_PERMS } from "@/lib/seed-perms";
 import { useTenant } from "@/lib/tenant";
 import { usable } from "@/lib/billing";
@@ -250,6 +251,18 @@ export type StoreApi = {
   remove: (entity: Entity, id: string, auditSummary?: string) => void;
   recordSale: (input: SaleInput) => SaleResult | null;
   recordPurchase: (input: PurchaseInput) => PurchaseResult | null;
+  /**
+   * Deletes a purchase: the owner any of them, a seller with "delete purchases" (and "purchases") his
+   * own. Its goods leave the stock, its cost leaves the average cost when the rest of the stock can
+   * carry it, the supplier's debt and any overpayment it recorded are undone, and the money paid with
+   * it no longer counts as spent. `negative` = products whose stock goes below zero (sold meanwhile).
+   */
+  deletePurchase: (purchaseId: string, reason: string) => { ref: string; negative: string[] } | null;
+  /**
+   * Erases a sale for good (the owner only), with its returns: see planSaleErase. A seller cancels
+   * (voidSale) instead — the owner keeps seeing the cancelled invoice, who cancelled it and why.
+   */
+  deleteSale: (saleId: string, reason: string) => { ref: string; negative: string[] } | null;
   recordPayment: (p: {
     partyType: "customer" | "supplier"; partyId: string; amount: number;
     method: "cash" | "bank" | "outside"; note?: string;
@@ -970,6 +983,81 @@ export function StoreProvider({ children, remote: remoteFactory, memberSource }:
     [ctx, device, persist, queue, auditRow, counterOp, mirrorOps],
   );
 
+  const deletePurchase = useCallback<StoreApi["deletePurchase"]>(
+    (purchaseId, reason) => {
+      const c = ctx();
+      const s0 = sessionRef.current;
+      if (!c || !s0) return null;
+      const { L, v, at } = c;
+      const pur = v.purchases.find((x) => x.id === purchaseId);
+      if (!pur) return null;
+      // a seller: only with both permissions, and only what he bought himself (the cloud checks it too)
+      if (s0.kind !== "owner" && !(s0.member.perms.canDeletePurchases && s0.member.perms.canPurchase && pur.by && pur.by === c.by)) return null;
+      const items = v.purchaseItems.filter((i) => i.purchaseId === purchaseId);
+      // what each line really cost after the invoice discount (the value it added to the average cost)
+      const nets = items.length ? allocate(pur.total, items.map((i) => i.total)) : [];
+      const out = new Map<string, { qty: number; value: number }>();
+      items.forEach((it, k) => {
+        if (isAdHoc(it.productId)) return;
+        const g = out.get(it.productId) ?? { qty: 0, value: 0 };
+        g.qty += it.qty;
+        g.value += nets[k] ?? it.total;
+        out.set(it.productId, g);
+      });
+      const otherIds = new Set(v.purchases.filter((x) => x.id !== purchaseId).map((x) => x.id));
+      const lastOtherCost = (productId: string) => {
+        const before = v.purchaseItems
+          .filter((i) => i.productId === productId && otherIds.has(i.purchaseId) && i.qty > 0)
+          .sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : -1))[0];
+        return before ? before.total / before.qty : null;
+      };
+      const negative: string[] = [];
+      const products = v.products.filter((p) => out.has(p.id)).map((p) => {
+        const g = out.get(p.id)!;
+        const stock = round3(p.stock - g.qty);
+        if (stock < 0) negative.push(p.name);
+        // average cost without this delivery: (value of the stock − its value) ÷ what is left
+        const held = Math.max(0, p.stock);
+        const rest = round3(held - g.qty);
+        const value = held * p.costPrice - g.value;
+        let cost = rest > 0.0005 && value > 0 ? value / rest : lastOtherCost(p.id) ?? p.costPrice;
+        // the stored average had 6 decimals: 12.0000005 is the 12 it was
+        const c4 = Math.round(cost * 1e4) / 1e4;
+        if (Math.abs(cost - c4) < 5e-6) cost = c4;
+        return { ...p, stock, purchasedQty: round3(Math.max(0, p.purchasedQty - g.qty)), costPrice: round6(cost), updatedAt: at };
+      });
+      // what was paid above the invoice went to the supplier's old debt: it is undone with it
+      const extraPays = v.payments.filter((x) => x.partyType === "supplier" && x.partyId === pur.supplierId
+        && (x as { ref?: string | null }).ref === pur.ref && (x.note ?? "").startsWith("فائض دفع"));
+      const excess = round2(sum2(extraPays.map((x) => x.amount)));
+      const supplier = pur.supplierId ? v.suppliers.find((x) => x.id === pur.supplierId) ?? null : null;
+      const sup = supplier && (pur.paidCredit > 0 || excess > 0)
+        ? { ...supplier, balance: round2(supplier.balance - pur.paidCredit + excess), updatedAt: at }
+        : null;
+
+      let next = dropRows(L, "purchases", new Set([pur.id]));
+      if (items.length) next = dropRows(next, "purchaseItems", new Set(items.map((i) => i.id)));
+      if (extraPays.length) next = dropRows(next, "payments", new Set(extraPays.map((x) => x.id)));
+      next = putRows(next, "products", products);
+      if (sup) next = putRows(next, "suppliers", [sup]);
+      persist(next);
+      const gone = (entity: Entity, r: { id: string; shopId: string; by?: string | null }) =>
+        queue({ id: r.id, entity, action: "delete", data: { id: r.id, shopId: r.shopId, by: r.by ?? null }, at, device });
+      gone("purchases", pur);
+      for (const it of items) gone("purchaseItems", it);
+      for (const x of extraPays) gone("payments", x);
+      for (const p of products) queue(counterOp("products", p, ["stock", "purchasedQty", "costPrice"], at));
+      if (sup) queue(counterOp("suppliers", sup, ["balance"], at));
+      const goods = items.slice(0, 6).map((i) => `${i.name} ${round3(i.displayQty)} ${i.unit}`).join("، ");
+      auditRow("delete", "purchases", pur.id,
+        `حذف شراء ${pur.ref} من ${pur.supplierName ?? "—"} بقيمة ${pur.total} (نقدًا ${pur.paidCash} · بنك ${pur.paidBank} · دين ${pur.paidCredit})`
+        + `${excess > 0 ? ` · أُلغي فائض دفع ${excess}` : ""} · خرج من المخزون: ${goods || "—"}${items.length > 6 ? "…" : ""}`
+        + `${negative.length ? ` · مخزون سالب: ${negative.join("، ")}` : ""}${reason.trim() ? ` — السبب: ${reason.trim()}` : ""}`);
+      return { ref: pur.ref, negative };
+    },
+    [ctx, device, persist, queue, auditRow, counterOp],
+  );
+
   /* ── departments ── */
   const moveToCategory = useCallback<StoreApi["moveToCategory"]>(
     (productIds, categoryId, auditSummary) => {
@@ -1125,6 +1213,59 @@ export function StoreProvider({ children, remote: remoteFactory, memberSource }:
       return true;
     },
     [ctx, persist, queue, auditRow, device, counterOp, couponOp],
+  );
+
+  const deleteSale = useCallback<StoreApi["deleteSale"]>(
+    (saleId, reason) => {
+      const c = ctx();
+      if (!c || sessionRef.current?.kind !== "owner") return null;
+      const { L, v, at } = c;
+      const plan = planSaleErase(v, saleId);
+      if (!plan) return null;
+      const { sale, group, items, stock, excess } = plan;
+      const backOf = new Map(stock.map((x) => [x.productId, x.back]));
+      const negative: string[] = [];
+      const products = v.products.filter((p) => backOf.has(p.id)).map((p) => {
+        const next = round3(p.stock + (backOf.get(p.id) ?? 0));
+        if (next < 0) negative.push(p.name);
+        return { ...p, stock: next, updatedAt: at };
+      });
+      // the debt: what the invoices left on credit comes off, a return put on the debt comes back on,
+      // and the part paid above the invoice toward the old debt is owed again
+      const custDelta = round2(-plan.credit + plan.excessTotal);
+      const customer = sale.customerId ? v.customers.find((x) => x.id === sale.customerId) ?? null : null;
+      const cust = customer && Math.abs(custDelta) > 0.001 ? { ...customer, balance: round2(customer.balance + custDelta), updatedAt: at } : null;
+      const freed = plan.couponsFreed.map((x) => ({ ...x, usedBy: null, usedInvoice: null, usedAt: null, usedByUid: null, updatedAt: at }));
+
+      let next = dropRows(L, "sales", new Set(group.map((x) => x.id)));
+      if (items.length) next = dropRows(next, "saleItems", new Set(items.map((i) => i.id)));
+      if (excess.length) next = dropRows(next, "payments", new Set(excess.map((x) => x.id)));
+      if (plan.couponsGone.length) next = dropRows(next, "coupons", new Set(plan.couponsGone.map((x) => x.id)));
+      next = putRows(next, "products", products);
+      if (cust) next = putRows(next, "customers", [cust]);
+      if (freed.length) next = putRows(next, "coupons", freed);
+      persist(next);
+      const gone = (entity: Entity, r: { id: string; shopId: string; by?: string | null }) =>
+        queue({ id: r.id, entity, action: "delete", data: { id: r.id, shopId: r.shopId, by: r.by ?? null }, at, device });
+      for (const x of group) gone("sales", x);
+      for (const i of items) gone("saleItems", i);
+      for (const x of excess) gone("payments", x);
+      for (const x of plan.couponsGone) gone("coupons", x);
+      for (const p of products) queue(counterOp("products", p, ["stock"], at));
+      if (cust) queue(counterOp("customers", cust, ["balance"], at));
+      for (const x of freed) queue(couponOp(x, ["usedBy", "usedInvoice", "usedAt", "usedByUid"], at));
+      const goods = stock.slice(0, 6).map((x) => `${x.name} ${x.back > 0 ? "+" : ""}${x.back}`).join("، ");
+      const rets = group.slice(1).map((x) => x.ref).join("، ");
+      auditRow("delete", "sales", sale.id,
+        `حذف نهائي للفاتورة ${sale.ref}${sale.status === "void" ? " (كانت ملغاة)" : ""}${rets ? ` مع مرتجعاتها ${rets}` : ""} بقيمة ${sale.total}`
+        + ` (نقدًا ${plan.cash} · بطاقة ${plan.card} · دين ${plan.credit})${plan.excessTotal > 0 ? ` · أُلغي فائض دفع ${plan.excessTotal}` : ""}`
+        + ` · رجع إلى المخزون: ${goods || "—"}${stock.length > 6 ? "…" : ""}`
+        + `${plan.couponsGone.length ? ` · حُذفت القسيمة ${plan.couponsGone.map((x) => x.code).join("، ")}` : ""}`
+        + `${freed.length ? ` · عادت القسيمة ${freed.map((x) => x.code).join("، ")} صالحة` : ""}`
+        + `${negative.length ? ` · مخزون سالب: ${negative.join("، ")}` : ""}${reason.trim() ? ` — السبب: ${reason.trim()}` : ""}`);
+      return { ref: sale.ref, negative };
+    },
+    [ctx, device, persist, queue, auditRow, counterOp, couponOp],
   );
 
   /** Quantity of a sold line (display unit) that was not returned yet. */
@@ -1652,14 +1793,14 @@ export function StoreProvider({ children, remote: remoteFactory, memberSource }:
       snap, lists: ownerLists, shops, shopId: shownShopId, setShopId, addShop, session, isOwner, can,
       status, pending, lastSync, device, setDevice, tabs, activeTabId, setActiveTab: setActiveTabId,
       newTab, closeTab, renameTab, updateTab, addLine, updateLine, removeLine, clearTab,
-      currentStaffId, upsert, remove, recordSale, recordPurchase, recordPayment, correctPartyBalance,
+      currentStaffId, upsert, remove, recordSale, recordPurchase, deletePurchase, deleteSale, recordPayment, correctPartyBalance,
       recordExpense, openProduct, moveToCategory, openShift, closeShift, voidSale, recordReturn, returnable, syncNow, resetDemo, resetEmpty,
       replaceSnapshot, toast, notify, access, setup, startStore, signOut, switchAccount, account, memberState, saveWorker,
       billingMode, paywall, setPaywall,
     }),
     [snap, ownerLists, shops, shownShopId, setShopId, addShop, session, isOwner, can, status, pending, lastSync, device, setDevice,
       tabs, activeTabId, newTab, closeTab, renameTab, updateTab, addLine, updateLine, removeLine, clearTab, currentStaffId,
-      upsert, remove, recordSale, recordPurchase, recordPayment, correctPartyBalance, recordExpense, openProduct, moveToCategory, openShift,
+      upsert, remove, recordSale, recordPurchase, deletePurchase, deleteSale, recordPayment, correctPartyBalance, recordExpense, openProduct, moveToCategory, openShift,
       closeShift, voidSale, recordReturn, returnable, syncNow, resetDemo, resetEmpty, replaceSnapshot, toast, notify, access,
       setup, startStore, signOut, switchAccount, account, memberState, saveWorker, billingMode, paywall, setPaywall],
   );

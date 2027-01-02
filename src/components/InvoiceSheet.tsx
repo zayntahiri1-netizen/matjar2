@@ -11,6 +11,7 @@ import { localDay } from "@/lib/coupons";
 import { Receipt, useCouponLines } from "./Receipt";
 import { nativePrint, nativeShare } from "@/lib/native";
 import { staffLabel } from "@/lib/seller";
+import { SaleDeleteModal } from "./SaleDelete";
 
 /**
  * Invoice drill-down: items, tender breakdown, reprint, share,
@@ -18,8 +19,9 @@ import { staffLabel } from "@/lib/seller";
  */
 export function InvoiceSheet({ saleId, onClose }: { saleId: string | null; onClose: () => void }) {
   const { t, money, num, date } = useI18n();
-  const { snap, voidSale, recordReturn, returnable, notify, currentStaffId, session, can } = useStore();
+  const { snap, recordReturn, returnable, notify, currentStaffId, session, can, isOwner } = useStore();
   const [returnMode, setReturnMode] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const [qtys, setQtys] = useState<Record<string, string>>({});
   const [refund, setRefund] = useState<"cash" | "credit">("cash");
   const [reason, setReason] = useState("");
@@ -41,6 +43,8 @@ export function InvoiceSheet({ saleId, onClose }: { saleId: string | null; onClo
   const me = snap.staff.find((s) => s.id === currentStaffId) ?? null;
   const worker = session?.kind === "worker";
   const canVoid = worker ? can("canDelete") : me ? me.perms.canDelete || me.role === "owner" : true;
+  // deleting for good: the owner himself (not a seller working on his device with a PIN)
+  const canErase = isOwner && (!me || me.role === "owner");
   const canRefund = worker ? can("canRefund") : me ? me.perms.canRefund || me.role === "owner" : true;
   const seeProfit = worker ? can("seeProfit") : me ? me.perms.seeProfit || me.role === "owner" : true;
   const cost = items.reduce((a, i) => a + i.qty * i.cost, 0);
@@ -99,14 +103,9 @@ export function InvoiceSheet({ saleId, onClose }: { saleId: string | null; onClo
                 {t("ret.title")}
               </Button>
             ) : null}
-            {sale.status !== "void" && !isNegative && canVoid ? (
-              <Button variant="danger" icon="trash" onClick={() => {
-                const r = prompt(t("common.confirmDelete"), "خطأ في الكمية") ?? "";
-                if (!r) return;
-                if (!voidSale(sale.id, r)) { notify(t("ret.voidHasReturns"), "err"); return; }
-                notify(t("common.delete"), "warn");
-                onClose();
-              }}>{t("common.delete")}</Button>
+            {/* the owner deletes any invoice (cancels it, or deletes it for good); a seller allowed to, cancels his own */}
+            {canErase || (sale.status !== "void" && !isNegative && canVoid) ? (
+              <Button variant="danger" icon="trash" onClick={() => setDeleting(true)}>{t("common.delete")}</Button>
             ) : null}
             <Button variant="outline" icon="share" onClick={async () => {
               try {
@@ -222,6 +221,10 @@ export function InvoiceSheet({ saleId, onClose }: { saleId: string | null; onClo
         )}
         <p className="text-center text-[10px] font-bold text-ink-400">{DEVICE_ICON[sale.device ?? ""] ?? "🖥️"} {sale.device} · {sale.id}</p>
       </div>
+      {deleting ? (
+        <SaleDeleteModal sale={sale} canCancel={canErase || canVoid} canErase={canErase} onClose={() => setDeleting(false)}
+          onDone={() => { setDeleting(false); onClose(); }} />
+      ) : null}
     </Sheet>
   );
 }

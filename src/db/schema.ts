@@ -26,6 +26,8 @@ export type Perms = {
   canPurchase?: boolean;
   /** record shop expenses */
   canExpense?: boolean;
+  /** delete the purchases he recorded himself (with "purchases"): their goods leave the stock again */
+  canDeletePurchases?: boolean;
 };
 
 export const shops = pgTable("shops", {

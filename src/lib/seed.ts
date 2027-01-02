@@ -15,6 +15,18 @@ const pick = <T,>(arr: T[]): T => arr[Math.floor(rnd() * arr.length)];
 const between = (a: number, b: number) => a + rnd() * (b - a);
 const int = (a: number, b: number) => Math.floor(between(a, b + 1));
 const r2 = (v: number) => Math.round(v * 100) / 100;
+/** base quantities are kept to 3 decimals, as everywhere in the app (0.125 of a box, not 0.13) */
+const r3 = (v: number) => Math.round(v * 1000) / 1000;
+/**
+ * How many of a unit smaller than the base a line takes: whole pieces of a box or a dozen; grams,
+ * millilitres, kilos of a sack or metres of a bar in round steps, worth `lo`–`hi` base units.
+ */
+function smallQty(unit: string, factor: number, lo: number, hi: number): number {
+  if (unitDef(unit).family === "count") return int(1, 6);
+  const want = between(lo, hi) / factor;
+  const step = want >= 200 ? 50 : want >= 20 ? 5 : 1;
+  return Math.max(step, Math.round(want / step) * step);
+}
 
 const now = () => new Date().toISOString();
 const iso = (d: Date) => d.toISOString();
@@ -24,12 +36,16 @@ const daysAgo = (n: number, hour = 10, minute = 0) => {
   d.setHours(hour, minute, int(0, 59), 0);
   return d;
 };
+/** today's records happened before now (a demo opened at 7 in the morning has no 6 pm sales yet) */
+const notAfterNow = (d: Date) => (d.getTime() > Date.now() ? new Date(Date.now() - int(2, 90) * 60000) : d);
 
 import { CASHIER_PERMS, MANAGER_PERMS, OWNER_PERMS } from "@/lib/seed-perms";
+import { unitDef } from "@/lib/units";
 export { CASHIER_PERMS, MANAGER_PERMS, OWNER_PERMS };
 
 type PSeed = {
   name: string; cat: string; emoji: string; color: string; unit: string; cost: number; sell: number;
+  /** conv factor = base units in ONE of that unit: a 50 kg bag sold by the kilo has { unit: "kg", factor: 0.02 } */
   wholesale?: number; conv?: { unit: string; factor: number }[]; stock: number; min?: number;
   expiry?: string; barcode?: string; variants?: { size?: string; color?: string }[]; serials?: number;
   warranty?: number;
@@ -55,7 +71,7 @@ const PRODUCTS: PSeed[] = [
   { name: "قميص قطني رجالي", cat: "clothing", emoji: "👕", color: "#6366f1", unit: "piece", cost: 78, sell: 129, stock: 44, min: 8, variants: [{ size: "S", color: "أبيض" }, { size: "M", color: "أبيض" }, { size: "L", color: "أزرق" }, { size: "XL", color: "أسود" }], barcode: "6112000000014" },
   { name: "بنطال جينز", cat: "clothing", emoji: "👖", color: "#3b82f6", unit: "piece", cost: 135, sell: 219, stock: 27, min: 6, variants: [{ size: "40", color: "أزرق" }, { size: "42", color: "أسود" }, { size: "44", color: "أزرق" }], barcode: "6112000000021" },
   { name: "قماش قطن بالمتر", cat: "clothing", emoji: "🧵", color: "#a855f7", unit: "m", cost: 28, sell: 45, conv: [{ unit: "cm", factor: 0.01 }], stock: 96.5, min: 20, barcode: "6112000000038" },
-  { name: "جوارب (دزينة)", cat: "clothing", emoji: "🧦", color: "#14b8a6", unit: "dozen", cost: 42, sell: 66, conv: [{ unit: "pair", factor: 0.5 }], stock: 18, min: 5, barcode: "6112000000045" },
+  { name: "جوارب (دزينة)", cat: "clothing", emoji: "🧦", color: "#14b8a6", unit: "dozen", cost: 42, sell: 66, conv: [{ unit: "pair", factor: 0.0833333 }], stock: 18, min: 5, barcode: "6112000000045" },
   { name: "حجاب قطني", cat: "clothing", emoji: "🧕", color: "#ec4899", unit: "piece", cost: 24, sell: 45, conv: [{ unit: "dozen", factor: 12 }], stock: 73, min: 12, barcode: "6112000000052" },
 
   // ── Perfume (volume units: L → ml) ────────────────────────────
@@ -73,8 +89,8 @@ const PRODUCTS: PSeed[] = [
   { name: "زجاج واقي للشاشة", cat: "phones", emoji: "🛡️", color: "#06b6d4", unit: "piece", cost: 6, sell: 20, conv: [{ unit: "box", factor: 100 }], stock: 240, min: 50, barcode: "6114000000063" },
 
   // ── Hardware (weight/length/area) ─────────────────────────────
-  { name: "إسمنت 50 كغ", cat: "hardware", emoji: "🧱", color: "#78716c", unit: "bag", cost: 62, sell: 78, conv: [{ unit: "kg", factor: 50 }, { unit: "ton", factor: 50000 }], stock: 65, min: 20, barcode: "6115000000015" },
-  { name: "حديد 12 مم (قصبة 12 م)", cat: "hardware", emoji: "🪨", color: "#475569", unit: "piece", cost: 78, sell: 96, conv: [{ unit: "m", factor: 12 }], stock: 120, min: 30, barcode: "6115000000022" },
+  { name: "إسمنت 50 كغ", cat: "hardware", emoji: "🧱", color: "#78716c", unit: "bag", cost: 62, sell: 78, conv: [{ unit: "kg", factor: 0.02 }, { unit: "ton", factor: 20 }], stock: 65, min: 20, barcode: "6115000000015" },
+  { name: "حديد 12 مم (قصبة 12 م)", cat: "hardware", emoji: "🪨", color: "#475569", unit: "piece", cost: 78, sell: 96, conv: [{ unit: "m", factor: 0.0833333 }], stock: 120, min: 30, barcode: "6115000000022" },
   { name: "دهن أبيض (متر مربع)", cat: "hardware", emoji: "🎨", color: "#e2e8f0", unit: "m2", cost: 12, sell: 19, stock: 340, min: 60, barcode: "6115000000039" },
 ];
 
@@ -200,7 +216,7 @@ export function buildSeedSnapshot(): Lists {
   const shifts: Lists["shifts"] = [];
   const audit: Lists["audit"] = [];
 
-  const stockDelta: Record<string, number> = {};
+  const bought: Record<string, number> = {};
   const custBalance: Record<string, number> = {};
   const supBalance: Record<string, number> = {};
 
@@ -217,7 +233,7 @@ export function buildSeedSnapshot(): Lists {
     const chosen = pool.length ? pool : products;
     const lines = int(2, 5);
     const id = `pur-${String(purNo).padStart(4, "0")}`;
-    const when = daysAgo(d, 9, int(0, 40));
+    const when = notAfterNow(daysAgo(d, 9, int(0, 40)));
     let subtotal = 0;
     const staffBuyer = pick([staff[0], staff[1], staff[3]]);
     for (let k = 0; k < lines; k++) {
@@ -225,12 +241,12 @@ export function buildSeedSnapshot(): Lists {
       const conv = p.conversions[0];
       const unit = conv && rnd() > 0.45 ? conv.unit : p.baseUnit;
       const factor = conv && unit === conv.unit ? conv.factor : 1;
-      const displayQty = factor > 1 ? int(1, 6) : unit === p.baseUnit ? int(4, 25) : int(5, 40);
-      const qty = r2(displayQty * factor);
+      const displayQty = factor > 1 ? int(1, 6) : unit === p.baseUnit ? int(4, 25) : smallQty(unit, factor, 2, 20);
+      const qty = r3(displayQty * factor);
       const price = r2(p.costPrice * factor * between(0.96, 1.04));
       const total = r2(displayQty * price); // a line is always quantity × its price
       subtotal += total;
-      stockDelta[p.id] = (stockDelta[p.id] ?? 0) + qty;
+      bought[p.id] = r3((bought[p.id] ?? 0) + qty);
       purchaseItems.push({
         id: `pit-${id}-${k}`, shopId, purchaseId: id, productId: p.id, name: p.name,
         qty, displayQty, unit, factor, price, total, updatedAt: iso(when),
@@ -271,7 +287,7 @@ export function buildSeedSnapshot(): Lists {
     for (let s = 0; s < perDay; s++) {
       const id = `sal-${String(saleNo).padStart(5, "0")}`;
       const hour = int(8, 21);
-      const when = daysAgo(d, hour, int(0, 59));
+      const when = notAfterNow(daysAgo(d, hour, int(0, 59)));
       const seller = hour < 13 ? pick([staff[2], staff[3], staff[1]]) : pick([staff[1], staff[2], staff[3]]);
       const lines = rnd() > 0.85 ? int(4, 7) : int(1, 4);
       let subtotal = 0;
@@ -284,14 +300,13 @@ export function buildSeedSnapshot(): Lists {
         const useConv = conv && rnd() > 0.8;
         const unit = useConv ? conv!.unit : p.baseUnit;
         const factor = useConv ? conv!.factor : 1;
-        const displayQty = factor > 1 ? int(1, 2) : unit === p.baseUnit ? int(1, 4) : Number(between(0.25, 2).toFixed(2));
-        const qty = r2(displayQty * factor);
+        const displayQty = factor > 1 ? int(1, 2) : unit === p.baseUnit ? int(1, 4) : smallQty(unit, factor, 0.1, 2);
+        const qty = r3(displayQty * factor);
         const price = r2(p.sellPrice * factor);
         const lineDiscount = rnd() > 0.93 ? r2(price * displayQty * 0.05) : 0;
         const total = r2(price * displayQty - lineDiscount);
         subtotal += total;
         cogs += qty * p.costPrice;
-        stockDelta[p.id] = (stockDelta[p.id] ?? 0) - qty;
         saleItems.push({
           id: `sit-${id}-${k}`, shopId, saleId: id, productId: p.id, name: p.name,
           qty, displayQty, unit, factor, price, cost: p.costPrice, discount: lineDiscount, total,
@@ -330,7 +345,7 @@ export function buildSeedSnapshot(): Lists {
     // some credit collections
     if (rnd() > 0.62) {
       const cust = customers[int(0, customers.length - 1)];
-      const when = daysAgo(d, int(12, 20));
+      const when = notAfterNow(daysAgo(d, int(12, 20)));
       const amount = r2(between(60, 420));
       custBalance[cust.id] = r2((custBalance[cust.id] ?? 0) - amount);
       payments.push({
@@ -342,7 +357,7 @@ export function buildSeedSnapshot(): Lists {
     }
     // monthly expenses
     if (d % 30 === 0) {
-      const when = daysAgo(d, 10);
+      const when = notAfterNow(daysAgo(d, 10));
       const set: [string, number][] = [["rent", 3500], ["salary", 5200], ["electricity", 640], ["transport", 380]];
       set.forEach(([c, a], i) => {
         expenses.push({
@@ -351,8 +366,8 @@ export function buildSeedSnapshot(): Lists {
         });
       });
     }
-    // shifts
-    if (d % 3 === 0) {
+    // shifts (closed ones on earlier days: today's is the open one below)
+    if (d % 3 === 0 && d > 0) {
       const who = pick([staff[2], staff[3]]);
       const opened = daysAgo(d, 8, 30);
       const closed = daysAgo(d, 21, 15);
@@ -368,18 +383,17 @@ export function buildSeedSnapshot(): Lists {
     }
   }
 
-  // apply stock deltas on top of opening stock
-  for (const p of products) {
-    p.stock = r2(Math.max(-6, p.stock + (stockDelta[p.id] ?? 0) * 0.12));
-    p.purchasedQty = r2(Math.max(0, stockDelta[p.id] ?? 0));
-  }
+  // the stock of the catalogue is what is on the shelves today: the stock before the history is
+  // whatever the purchases and sales above leave it (so counted goods stay whole pieces, and each
+  // size or colour keeps its share); purchasedQty is what the purchases above brought
+  for (const p of products) p.purchasedQty = r3(bought[p.id] ?? 0);
   for (const c of customers) c.balance = Math.max(0, r2(custBalance[c.id] ?? 0));
   for (const s of suppliers) s.balance = Math.max(0, r2(supBalance[s.id] ?? 0));
 
   // an open shift for today's cashier
   shifts.push({
     id: "shf-open-today", shopId, staffId: staff[2].id, staffName: staff[2].name,
-    openedAt: iso(daysAgo(0, 8, 30)), closedAt: null, openingCash: 500, expectedCash: 0,
+    openedAt: iso(notAfterNow(daysAgo(0, 8, 30))), closedAt: null, openingCash: 500, expectedCash: 0,
     actualCash: null, variance: null, invoices: 0, note: null, updatedAt: now(),
   });
 

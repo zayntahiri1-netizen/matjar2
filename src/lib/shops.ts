@@ -46,18 +46,31 @@ export const publicIdOf = (shop: Pick<Shop, "publicId">) => shop.publicId || hom
 const rowShop = (row: { shopId?: string | null }, home: string | null) => row.shopId || home;
 
 /** One shop as the screens see it. `shopId` null/unknown → the first open shop. */
+/**
+ * Product rows cut short are kept out of the screens: a stock change that reaches the cloud after
+ * the product was deleted on another device leaves only {id, stock…} there, and a screen listing it
+ * would stop. Without a name the row is hidden; missing lists are read as empty.
+ */
+function wholeProducts(rows: Product[]): Product[] {
+  const whole = (p: Product) => Array.isArray(p.conversions) && Array.isArray(p.variants) && Array.isArray(p.serials) && Boolean(p.baseUnit);
+  if (rows.every((p) => typeof p.name === "string" && whole(p))) return rows;
+  return rows
+    .filter((p) => typeof p.name === "string" && p.name.length > 0)
+    .map((p) => (whole(p) ? p : { ...p, conversions: p.conversions ?? [], variants: p.variants ?? [], serials: p.serials ?? [], baseUnit: p.baseUnit || "piece" }));
+}
+
 export function viewOf(L: Lists, shopId: string | null): Snapshot | null {
   const shops = activeShops(L);
   const shop = (shopId ? L.shops.find((s) => s.id === shopId) : undefined) ?? shops[0] ?? L.shops[0];
   if (!shop) return null;
-  if (L.shops.length <= 1) return { ...L, shop };
+  if (L.shops.length <= 1) return { ...L, shop, products: wholeProducts(L.products) };
   const home = homeShopId(L);
   const mine = <T extends { shopId?: string | null }>(rows: T[]) => rows.filter((r) => rowShop(r, home) === shop.id);
   // the owner is the owner in every shop: his staff row stays visible wherever he works
   const staff = L.staff.filter((s) => rowShop(s, home) === shop.id || s.role === "owner");
   return {
     shops: L.shops, shop, staff,
-    categories: mine(L.categories), products: mine(L.products), customers: mine(L.customers),
+    categories: mine(L.categories), products: wholeProducts(mine(L.products)), customers: mine(L.customers),
     suppliers: mine(L.suppliers), sales: mine(L.sales), saleItems: mine(L.saleItems),
     purchases: mine(L.purchases), purchaseItems: mine(L.purchaseItems), payments: mine(L.payments),
     expenses: mine(L.expenses), shifts: mine(L.shifts), audit: mine(L.audit), coupons: mine(L.coupons),

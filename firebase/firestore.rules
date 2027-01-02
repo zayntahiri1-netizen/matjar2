@@ -108,6 +108,15 @@ service cloud.firestore {
     function deleting() {
       return request.resource.data.get('_deleted', false) == true;
     }
+    // what a worker may delete of his own rows: sales invoices and expenses with "canDelete"; his
+    // purchases, their lines and the supplier payments made with them with "canDeletePurchases"
+    // (a tombstone of a row the cloud never had — resource == null — removes nothing)
+    function mayDelete(storeId, entity) {
+      return hasPerm(storeId, 'canDelete')
+        || (entity in ['purchases', 'purchaseItems'] && hasPerm(storeId, 'canDeletePurchases'))
+        || (entity == 'payments' && hasPerm(storeId, 'canDeletePurchases')
+            && (resource == null || resource.data.get('partyType', '') == 'supplier'));
+    }
     function isOpenItem(id) {
       return id.matches('cat-open-items.*');
     }
@@ -119,7 +128,7 @@ service cloud.firestore {
         && (entity != 'expenses' || hasPerm(storeId, 'canExpense'))
         && (entity != 'payments' || hasPerm(storeId, 'canManageDebt') || hasPerm(storeId, 'canPurchase'))
         && (entity != 'sales' || request.resource.data.get('status', '') != 'return' || hasPerm(storeId, 'canRefund'))
-        && (!deleting() || hasPerm(storeId, 'canDelete'));
+        && (!deleting() || mayDelete(storeId, entity));
     }
     // stock moves of a sale or a purchase (only these fields of a product change)
     function stockOnly(storeId) {

@@ -6,17 +6,20 @@ import { useI18n } from "@/lib/i18n";
 import { useStore, uid } from "@/lib/store";
 import { PageBody, PageHead, SectionCard } from "@/components/Page";
 import { Badge, Button, Card, EmptyState, Field, Icon, IconButton, Input, Modal, Progress, SearchInput, Segmented, Select, TD, TH, TableWrap, Textarea, Toggle, cx } from "@/components/ui";
-import { FAMILIES, SHOP_TYPES, UNITS, unitSymbol } from "@/lib/units";
+import { FAMILIES, SHOP_TYPES, UNITS, convert, unitDef, unitSymbol } from "@/lib/units";
 import { deadStock, lowStock, productStats, rangeFor, reorderSuggestions, toCSV, type Reorder } from "@/lib/metrics";
 import { cartTotals, costFor, lineFrom } from "@/lib/cart";
 import { download } from "@/lib/download";
-import { factorFor, stockIn, unitOptions } from "@/lib/cart";
+import { factorFor, stockIn, stockViews, stockWorth, unitOptions } from "@/lib/cart";
 import { Barcode } from "@/components/Barcode";
 import type { Product } from "@/lib/types";
 import type { UnitConversion } from "@/db/schema";
 import { printNow } from "@/lib/print";
 import { DepartmentSelect, DepartmentsModal } from "@/components/Departments";
 import { isOpenCategory } from "@/lib/metrics";
+import { SmartLineBox } from "@/components/SmartLine";
+import type { SmartPlan } from "@/lib/ai/smartline";
+import { sellFromMargin } from "@/lib/cart";
 
 const EMOJIS = ["📦", "🛒", "🌾", "🧂", "🫗", "🍚", "🍵", "🥛", "🥚", "🫒", "🌿", "☕", "💧", "🥤", "🍊", "👕", "👖", "🧵", "🧦", "🧕", "🌸", "🪵", "🧴", "🕯️", "📱", "📲", "🎧", "🔌", "🔗", "🛡️", "🧱", "🪨", "🎨", "💊", "🧸", "📚", "🖊️", "🔧", "⚙️", "🍞"];
 const PALETTE = ["#0ea5a4", "#0ea5e9", "#6366f1", "#8b5cf6", "#ec4899", "#f43f5e", "#f59e0b", "#84cc16", "#14b8a6", "#64748b", "#92400e", "#16a34a"];
@@ -156,7 +159,11 @@ export default function InventoryPage() {
                         <span className={cx("tnum text-[12.5px] font-extrabold", p.stock <= p.minStock ? "text-amber-600" : "text-ink-900 dark:text-white")}>
                           {num(p.stock, 2)} <span className="text-[10px] font-bold text-ink-400">{unitSymbol(p.baseUnit)}</span>
                         </span>
-                        {p.conversions.length ? <p className="tnum text-[10px] font-bold text-ink-400">= {num(stockIn(p, p.conversions[0].unit), 2)} {unitSymbol(p.conversions[0].unit)}</p> : null}
+                        {p.conversions.length ? (
+                          <p className="tnum text-[10px] font-bold text-ink-400">
+                            = {stockViews(p, { otherSize: false }).slice(1).map((v) => `${num(v.qty, 2)} ${unitSymbol(v.unit)}`).join(" · ")}
+                          </p>
+                        ) : null}
                       </TD>
                       <TD align="end" className="tnum text-[12px] font-bold text-ink-600 dark:text-ink-300">{money(p.costPrice)}</TD>
                       <TD align="end" className="tnum text-[12.5px] font-extrabold text-brand-700 dark:text-brand-300">{money(p.sellPrice)}</TD>
@@ -213,6 +220,7 @@ export default function InventoryPage() {
                   <div className="text-end">
                     <p className={cx("tnum text-[13px] font-extrabold", p.stock <= p.minStock ? "text-amber-600" : "")}>{num(p.stock, 2)}</p>
                     <p className="text-[9.5px] font-bold text-ink-400">{unitSymbol(p.baseUnit)}</p>
+                    {p.conversions[0] ? <p className="tnum text-[9.5px] font-bold text-ink-400">= {num(stockIn(p, p.conversions[0].unit), 2)} {unitSymbol(p.conversions[0].unit)}</p> : null}
                   </div>
                 </div>
                 <div className="mt-2 flex gap-1">
@@ -280,6 +288,33 @@ function Chip({ active, onClick, label, emoji, color }: { active: boolean; onCli
   );
 }
 
+/** A unit of the same measure as the base (g of a kg product, ml of a litre): its factor is known, not typed. */
+const autoFactor = (u: string, base: string) => u !== base && unitDef(u).family === unitDef(base).family && unitDef(u).family !== "count";
+
+/**
+ * A number box of a pack row (what it holds, its own price): what is typed stays as typed while the box
+ * is in use ("0.02", "12.5"); a value the system knows is shown locked.
+ */
+function FactorInput({ value, locked = false, title, placeholder, ariaLabel, onChange }: {
+  value: number | undefined; locked?: boolean; title?: string; placeholder?: string; ariaLabel?: string; onChange: (n: number) => void;
+}) {
+  const [text, setText] = useState<string | null>(null);
+  const fmt = (v: number | undefined) => (v ? String(Number(v.toFixed(6))) : locked ? "0" : "");
+  const shown = locked || text === null ? fmt(value) : text;
+  return (
+    <Input className={cx("tnum h-9 w-24 font-extrabold", locked && "bg-ink-50 text-ink-500 dark:bg-white/5")} value={shown} inputMode="decimal"
+      readOnly={locked} title={title} placeholder={placeholder} aria-label={ariaLabel}
+      onFocus={() => { if (!locked) setText(fmt(value)); }}
+      onBlur={() => setText(null)}
+      onChange={(e) => {
+        if (locked) return;
+        const v = decimalInput(e.target.value);
+        setText(v);
+        onChange(Number(v || 0));
+      }} />
+  );
+}
+
 function ProductEditor({ product, onClose }: { product: Product | null; onClose: () => void }) {
   const { t, money, num, lang } = useI18n();
   const { snap, upsert, notify } = useStore();
@@ -316,6 +351,51 @@ function ProductEditor({ product, onClose }: { product: Product | null; onClose:
   const preset = SHOP_TYPES.find((s) => s.id === shopType) ?? SHOP_TYPES[0];
 
   const set = (patch: Partial<typeof f>) => setF((v) => ({ ...v, ...patch }));
+
+  /**
+   * Another base unit. Within the same kind of measure (kg → g, L → ml) the goods stay the same, so the
+   * numbers follow: 10 kg at 32 become 10000 g at 0.032, a carton of 5 kg holds 5000 g. Between kinds
+   * (kg → piece) nothing can be converted: the stock and prices are left for the owner to check.
+   */
+  const changeBase = (u: string) => {
+    const old = f.baseUnit;
+    if (u === old) return;
+    const a = unitDef(old), b = unitDef(u);
+    const k = a.family === b.family && a.family !== "count" ? a.factor / b.factor : null;
+    const scale = (v: string, by: number) => (v.trim() === "" || !Number.isFinite(Number(v)) ? v : String(Math.round(Number(v) * by * 1e6) / 1e6));
+    set({
+      baseUnit: u,
+      ...(k ? {
+        stock: scale(f.stock, k), minStock: scale(f.minStock, k),
+        costPrice: scale(f.costPrice, 1 / k), sellPrice: scale(f.sellPrice, 1 / k), wholesalePrice: scale(f.wholesalePrice, 1 / k),
+      } : {}),
+      conversions: f.conversions.filter((c) => c.unit !== u).map((c) => (autoFactor(c.unit, u)
+        ? { ...c, factor: Math.round(convert(1, c.unit, u) * 1e6) / 1e6 }
+        : k ? { ...c, factor: Math.round(c.factor * k * 1e6) / 1e6 } : c)),
+    });
+  };
+  const baseMoved = Boolean(product && f.baseUnit !== product.baseUnit);
+  const baseConverted = baseMoved && unitDef(product!.baseUnit).family === unitDef(f.baseUnit).family && unitDef(f.baseUnit).family !== "count";
+
+  /** A smart line fills the form: name, units and packs, prices, and the stock it says. Nothing is saved yet. */
+  const fillFrom = (plans: SmartPlan[]) => {
+    const plan = plans[0];
+    if (!plan) return;
+    const cost = plan.costPrice;
+    const sellP = plan.sellPrice ?? (cost !== null && !Number(f.sellPrice) ? sellFromMargin(cost, snap?.shop.defaultMargin ?? 15) : null);
+    set({
+      ...(plan.name ? { name: plan.name } : {}),
+      // an existing product keeps its base unit (its stock is counted in it)
+      ...(isNew ? { baseUnit: plan.baseUnit } : {}),
+      conversions: plan.conversions,
+      ...(cost !== null ? { costPrice: String(Math.round(cost * 1e6) / 1e6) } : {}),
+      ...(sellP !== null ? { sellPrice: String(round2(sellP)) } : {}),
+      ...(plan.qtyGiven ? { stock: String(Math.round(plan.qty * plan.factor * 1000) / 1000) } : {}),
+      ...(plan.barcode ? { barcode: plan.barcode } : {}),
+    });
+    if (isNew && plan.product && plan.candidates[0]?.score >= 0.9) notify(t("sl.exists", { name: plan.product.name }), "warn");
+    else notify(t("sl.filled"));
+  };
 
   const save = () => {
     if (!f.name.trim()) { notify(t("inv.name"), "err"); return; }
@@ -371,9 +451,10 @@ function ProductEditor({ product, onClose }: { product: Product | null; onClose:
         </>
       }>
       <div className="space-y-4">
+        <SmartLineBox context="product" products={snap?.products ?? []} onAdd={fillFrom} addLabel={t("sl.fill")} autoFocus={isNew} fixedPick={product?.id} />
         <div className="grid gap-3 sm:grid-cols-2">
           <Field label={t("inv.name")} required className="sm:col-span-2">
-            <Input value={f.name} onChange={(e) => set({ name: e.target.value })} placeholder="زيت زيتون بلدي 1 لتر" autoFocus />
+            <Input value={f.name} onChange={(e) => set({ name: e.target.value })} placeholder="زيت زيتون بلدي 1 لتر" autoFocus={!isNew} />
           </Field>
           <Field label={t("rc.code")} hint="1xx">
             <Input value={f.code} onChange={(e) => set({ code: e.target.value.replace(/[^\dA-Za-z-]/g, "") })} placeholder="101" className="tnum font-extrabold" />
@@ -396,12 +477,12 @@ function ProductEditor({ product, onClose }: { product: Product | null; onClose:
           <p className="mb-2 flex items-center gap-1.5 text-xs font-extrabold text-ink-700 dark:text-ink-100"><Icon name="scale" size={14} /> {t("inv.baseUnit")}</p>
           <div className="flex flex-wrap gap-1.5">
             {preset.units.map((u) => (
-              <button key={u} onClick={() => set({ baseUnit: u })}
+              <button key={u} onClick={() => changeBase(u)}
                 className={cx("rounded-lg border px-2.5 py-1.5 text-[11px] font-extrabold transition", f.baseUnit === u ? "border-brand-500 bg-brand-500 text-white" : "border-ink-200 text-ink-600 hover:border-brand-400 dark:border-white/10 dark:text-ink-200")}>
                 {unitSymbol(u)}
               </button>
             ))}
-            <Select className="h-8 w-auto py-0 text-[11px]" value="" onChange={(e) => e.target.value && set({ baseUnit: e.target.value })}>
+            <Select className="h-8 w-auto py-0 text-[11px]" value="" onChange={(e) => e.target.value && changeBase(e.target.value)}>
               <option value="">+ {t("common.all")}</option>
               {FAMILIES.map((fam) => (
                 <optgroup key={fam.id} label={fam.n[lang] ?? fam.n.en}>
@@ -411,6 +492,11 @@ function ProductEditor({ product, onClose }: { product: Product | null; onClose:
             </Select>
           </div>
 
+          {baseMoved ? (
+            <p className={cx("mt-2 rounded-xl p-2 text-[11px] font-extrabold", baseConverted ? "bg-emerald-50 text-emerald-800 dark:bg-emerald-500/10 dark:text-emerald-300" : "bg-amber-50 text-amber-800 dark:bg-amber-500/10 dark:text-amber-300")}>
+              {t(baseConverted ? "inv.baseConverted" : "inv.baseNotConverted", { a: unitSymbol(product!.baseUnit), b: unitSymbol(f.baseUnit) })}
+            </p>
+          ) : null}
           <p className="mt-3 mb-2 text-xs font-extrabold text-ink-700 dark:text-ink-100">{t("inv.conversions")}</p>
           <div className="space-y-1.5">
             {f.conversions.length ? (
@@ -427,16 +513,22 @@ function ProductEditor({ product, onClose }: { product: Product | null; onClose:
             {f.conversions.map((c, i) => (
               <div key={i} className="flex items-center gap-2">
                 <span className="text-[11px] font-extrabold text-ink-500">1</span>
-                <Select className="h-9 w-36" value={c.unit} onChange={(e) => set({ conversions: f.conversions.map((x, xi) => (xi === i ? { ...x, unit: e.target.value } : x)) })}>
+                <Select className="h-9 w-36" value={c.unit}
+                  onChange={(e) => {
+                    const u = e.target.value;
+                    // a gram of a kilo product is always 0.001 kg: the system knows it
+                    const factor = autoFactor(u, f.baseUnit) ? Math.round(convert(1, u, f.baseUnit) * 1e6) / 1e6 : c.factor;
+                    set({ conversions: f.conversions.map((x, xi) => (xi === i ? { ...x, unit: u, factor } : x)) });
+                  }}>
                   {UNITS.map((u) => <option key={u.id} value={u.id}>{u.symbol} — {u.n[lang] ?? u.n.en}</option>)}
                 </Select>
                 <span className="text-[11px] font-extrabold text-ink-500">=</span>
-                <Input className="tnum h-9 w-24 font-extrabold" value={String(c.factor)} inputMode="decimal"
-                  onChange={(e) => set({ conversions: f.conversions.map((x, xi) => (xi === i ? { ...x, factor: Number(decimalInput(e.target.value) || 0) } : x)) })} />
+                <FactorInput value={c.factor} locked={autoFactor(c.unit, f.baseUnit)} title={autoFactor(c.unit, f.baseUnit) ? t("inv.factorAuto") : undefined}
+                  onChange={(n) => set({ conversions: f.conversions.map((x, xi) => (xi === i ? { ...x, factor: n } : x)) })} />
                 <span className="text-[11px] font-bold text-ink-400">{unitSymbol(f.baseUnit)}</span>
-                <Input className="tnum h-9 w-24 font-extrabold" value={c.price ? String(c.price) : ""} inputMode="decimal" aria-label={t("inv.unitPrice")}
+                <FactorInput value={c.price} ariaLabel={t("inv.unitPrice")}
                   placeholder={String(round2(Number(f.sellPrice || 0) * (c.factor || 0)) || "")} title={t("inv.unitPriceHint")}
-                  onChange={(e) => set({ conversions: f.conversions.map((x, xi) => (xi === i ? { ...x, price: Number(decimalInput(e.target.value) || 0) || undefined } : x)) })} />
+                  onChange={(n) => set({ conversions: f.conversions.map((x, xi) => (xi === i ? { ...x, price: n || undefined } : x)) })} />
                 <IconButton icon="trash" label={t("common.delete")} variant="ghost" size={30} onClick={() => set({ conversions: f.conversions.filter((_, xi) => xi !== i) })} />
               </div>
             ))}
@@ -536,6 +628,8 @@ function StockAdjust({ product, onClose }: { product: Product; onClose: () => vo
   const current = stockIn(product, unit);
   const next = mode === "set" ? Number(delta || 0) : current + (mode === "in" ? 1 : -1) * Number(delta || 0);
   const units = unitOptions(product);
+  const views = stockViews(product);
+  const worth = stockWorth(product);
 
   return (
     <Modal open onClose={onClose} size="sm" icon="scale" title={t("inv.stock")} sub={product.name}
@@ -547,7 +641,17 @@ function StockAdjust({ product, onClose }: { product: Product; onClose: () => vo
         <div className="rounded-2xl bg-ink-50 p-3 text-center dark:bg-white/5">
           <p className="text-[11px] font-extrabold text-ink-400">{t("inv.stock")}</p>
           <p className="tnum text-2xl font-extrabold">{num(product.stock, 3)} <span className="text-sm text-ink-400">{unitSymbol(product.baseUnit)}</span></p>
-          <p className="tnum text-[11px] font-bold text-ink-400">{t("inv.value")}: {money(product.stock * product.costPrice)}</p>
+          {/* the same stock in every unit it is counted in, and what it is worth in money */}
+          {views.length > 1 ? (
+            <p className="tnum mt-1 flex flex-wrap justify-center gap-1">
+              {views.slice(1).map((v) => (
+                <span key={v.unit} className="rounded-md bg-white px-1.5 py-0.5 text-[11px] font-extrabold text-ink-600 dark:bg-white/10 dark:text-ink-200">= {num(v.qty, 3)} {unitSymbol(v.unit)}</span>
+              ))}
+            </p>
+          ) : null}
+          <p className="tnum mt-1.5 text-[11px] font-bold text-ink-500 dark:text-ink-300">
+            {t("inv.worthCost", { x: money(worth.cost) })} · {t("inv.worthRetail", { x: money(worth.retail) })}
+          </p>
         </div>
         <Segmented value={mode} onChange={(v) => setMode(v)} options={[{ value: "in", label: "+", icon: "arrowDown" }, { value: "out", label: "−", icon: "arrowUp" }, { value: "set", label: t("inv.opening") }]} className="w-full justify-center" />
         <Field label={t("pos.unit")}>

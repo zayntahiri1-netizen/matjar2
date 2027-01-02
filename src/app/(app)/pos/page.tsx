@@ -13,6 +13,8 @@ import { FAMILIES, UNITS, unitDef, unitSymbol } from "@/lib/units";
 import { Badge, Button, Card, EmptyState, Field, Icon, IconButton, Input, Keypad, Modal, SearchInput, Segmented, Select, Sheet, cx } from "@/components/ui";
 import type { IconName } from "@/components/Icon";
 import { nativePrint, nativeScan, nativeShare, useBarcodeScanner } from "@/lib/native";
+import { SmartPreview } from "@/components/SmartLine";
+import { smartLine, type SmartPlan } from "@/lib/ai/smartline";
 
 type PayMode = "cash" | "credit" | "split" | null;
 
@@ -68,15 +70,28 @@ export default function POSPage() {
   // the coupon button shows where the owner uses next-visit discounts
   const couponsOn = Boolean(shop?.coupons?.enabled) || Boolean(snap?.coupons.length);
 
+  /**
+   * The search box is also a smart line: "2 كرتونة تمر", "تمر 1.5 كيلو", "تمر 10 دراهم" — Enter adds it.
+   * Only when the text has a number (or نص/ربع/جوج) and words; a bare barcode or a coupon code stays as before.
+   */
+  const smart = useMemo<SmartPlan | null>(() => {
+    const q = query.trim();
+    if (!snap || !q || looksLikeCoupon(q) || /^\d{6,}$/.test(q)) return null;
+    if (!/[0-9٠-٩]|(^|\s)(نص|نصف|ربع|جوج|زوج)(\s|$)/.test(q) || !/[\p{L}]/u.test(q.replace(/\b(kg|g|l|ml)\b/gi, ""))) return null;
+    const plan = smartLine(q, "sale", snap.products.filter((p) => p.active));
+    return plan.product ? plan : null;
+  }, [query, snap]);
+
   const products = useMemo(() => {
     if (!snap) return [];
+    if (smart) return smart.candidates.map((c) => c.product).filter((p) => cat === "all" || p.categoryId === cat);
     const q = query.trim().toLowerCase();
     return snap.products
       .filter((p) => p.active)
       .filter((p) => cat === "all" || p.categoryId === cat)
       .filter((p) => !q || p.name.toLowerCase().includes(q) || (p.barcode ?? "").includes(q) || (p.sku ?? "").toLowerCase().includes(q) || (p.code ?? "").toLowerCase().includes(q))
       .sort((a, b) => a.name.localeCompare(b.name, lang === "ar" ? "ar" : "en"));
-  }, [snap, query, cat, lang]);
+  }, [snap, query, cat, lang, smart]);
 
   const freeRef = useRef<HTMLInputElement>(null);
   const [freeAmount, setFreeAmount] = useState("");
@@ -150,6 +165,29 @@ export default function POSPage() {
     },
     [add],
   );
+
+  /** A smart line from the search box: the product at the quantity, unit, price or amount it says. */
+  const addSmart = useCallback((plan: SmartPlan) => {
+    const p = plan.product;
+    if (!p || !tab) return false;
+    // nothing said about how much, or a size/colour to choose: as if the product was tapped
+    if (!plan.explicit || p.variants.length) { pick(p); return true; }
+    if (plan.amount !== null) {
+      const line = amountLine(p, plan.amount, { unit: plan.lineUnit });
+      if (!line) return false;
+      addLine(tab.id, line);
+    } else {
+      let price: number | undefined;
+      if (plan.linePrice !== null) {
+        const normal = priceFor(p, plan.lineUnit);
+        if (plan.linePrice < normal - 0.001 && !canDiscount) notify(t("sl.noDiscount"), "warn");
+        else price = plan.linePrice;
+      }
+      addLine(tab.id, lineFrom(p, { unit: plan.lineUnit, qty: plan.qty, price }));
+    }
+    if (device === "phone") setCartOpen(true);
+    return true;
+  }, [tab, pick, addLine, canDiscount, notify, t, device]);
 
   /** Why a coupon cannot go on this sale, in words for the cashier. */
   const couponIssueText = useCallback((problem: CouponProblem, c: Coupon | null) => {
@@ -322,11 +360,12 @@ export default function POSPage() {
           <div className="space-y-2 border-b border-ink-100 bg-white px-2.5 py-2 sm:px-3 dark:border-white/[0.07] dark:bg-ink-900/50">
             <div className="flex items-center gap-2">
               <SearchInput
-                value={query} onChange={setQuery} placeholder={t("pos.search")} className="flex-1"
+                value={query} onChange={setQuery} placeholder={t("sl.ph.sale")} className="flex-1"
                 onEnter={() => {
                   if (looksLikeCoupon(query)) { setCouponCode(query.trim()); setQuery(""); return; }
                   const exact = products.find((p) => p.barcode === query.trim() || p.sku?.toLowerCase() === query.trim().toLowerCase() || p.code === query.trim());
-                  if (exact) { pick(exact); setQuery(""); }
+                  if (exact) { pick(exact); setQuery(""); return; }
+                  if (smart && addSmart(smart)) setQuery("");
                 }}
                 right={<kbd className="hidden rounded border border-ink-200 px-1.5 text-[10px] font-bold text-ink-400 sm:block">/</kbd>}
               />
@@ -336,6 +375,15 @@ export default function POSPage() {
                 <Segmented size="sm" value={view} onChange={(v) => setView(v)} options={[{ value: "grid", label: "", icon: "grid" }, { value: "list", label: "", icon: "list" }]} />
               </div>
             </div>
+
+            {smart ? (
+              <div className="flex items-stretch gap-1.5">
+                <div className="min-w-0 flex-1"><SmartPreview plan={smart} products={snap?.products ?? []} compact /></div>
+                <Button size="sm" icon="plus" className="shrink-0 self-center" onClick={() => { if (addSmart(smart)) setQuery(""); }}>
+                  {t("common.add")} <kbd className="ms-1 hidden rounded border border-white/40 px-1 text-[9px] sm:inline">↵</kbd>
+                </Button>
+              </div>
+            ) : null}
 
             {/* ── open amount: nothing but the price · Enter = next line ── */}
             <div className="rounded-2xl border border-dashed border-gold-500/70 bg-gold-400/[0.09] px-2 py-2">
@@ -861,6 +909,7 @@ function CouponModal({ initial, coupons, shopId, subtotal, issueText, onApply, o
 function quickQty(unit: string): number[] {
   const u = unitDef(unit);
   if (u.family === "count") return [1, 2, 3, 5, 10];
+  if (u.family === "money") return [5, 10, 20, 50, 100];
   if (u.factor >= 100) return [0.25, 0.5, 1, 2, 5];
   if (u.factor >= 10) return [5, 10, 25, 50];
   return [50, 100, 250, 500];
@@ -878,11 +927,13 @@ function SellChooser({ p, variant, money, qtyNum, unitName, t, onAdd, onClose }:
   onAdd: (line: CartLine) => void; onClose: () => void;
 }) {
   const options = useMemo(() => sellOptions(p), [p]);
-  const [step, setStep] = useState<SellOption | null>(null);
+  // one way only (credit counted in money): straight to typing how much
+  const [step, setStep] = useState<SellOption | null>(() => (options.length === 1 && options[0].kind === "unit" && options[0].ask ? options[0] : null));
   const [val, setVal] = useState("");
   const base = unitSymbol(p.baseUnit);
   const baseName = unitName(p.baseUnit);
   const weight = unitDef(p.baseUnit).family === "weight";
+  const credit = unitDef(p.baseUnit).family === "money";
 
   const choose = (o: SellOption) => {
     if (o.kind === "unit" && !o.ask) { onAdd(lineFrom(p, { unit: o.unit, qty: 1, variant })); return; }
@@ -909,7 +960,7 @@ function SellChooser({ p, variant, money, qtyNum, unitName, t, onAdd, onClose }:
   const detail = (o: SellOption) =>
     o.kind === "amount" ? t("sell.manualHint", { a: money(10), q: qtyNum(qtyForAmount(10, o.price)), u: base })
       : o.unit !== p.baseUnit ? (o.factor >= 1 ? t("sell.packOf", { n: qtyNum(o.factor), u: base }) : `= ${qtyNum(o.factor)} ${base}`)
-        : o.ask ? (weight ? t("sell.typeWeight") : t("sell.typeQty")) : "";
+        : o.ask ? (credit ? t("sell.typeCredit") : weight ? t("sell.typeWeight") : t("sell.typeQty")) : "";
 
   return (
     <Modal open onClose={onClose} size="sm" icon={step ? (isAmount ? "cash" : "scale") : "layers"} title={p.name}
@@ -941,11 +992,13 @@ function SellChooser({ p, variant, money, qtyNum, unitName, t, onAdd, onClose }:
             <p className="tnum min-w-0 text-[12px] font-bold text-ink-600 dark:text-ink-200">
               {money(step.price)} / {unitSymbol(step.unit)}
             </p>
-            <button onClick={() => setStep(null)} className="shrink-0 rounded-lg border border-ink-200 px-2.5 py-1 text-[11.5px] font-extrabold text-ink-600 transition hover:border-brand-400 dark:border-white/10 dark:text-ink-200">
-              {t("sell.other")}
-            </button>
+            {options.length > 1 ? (
+              <button onClick={() => setStep(null)} className="shrink-0 rounded-lg border border-ink-200 px-2.5 py-1 text-[11.5px] font-extrabold text-ink-600 transition hover:border-brand-400 dark:border-white/10 dark:text-ink-200">
+                {t("sell.other")}
+              </button>
+            ) : null}
           </div>
-          <Field label={isAmount ? t("sell.amount") : weight ? t("sell.weightIn", { u: unitSymbol(step.unit) }) : t("sell.qtyIn", { u: unitSymbol(step.unit) })}>
+          <Field label={isAmount ? t("sell.amount") : credit && step.unit === p.baseUnit ? t("sell.creditIn", { u: unitSymbol(step.unit) }) : weight ? t("sell.weightIn", { u: unitSymbol(step.unit) }) : t("sell.qtyIn", { u: unitSymbol(step.unit) })}>
             <Input value={val} inputMode="decimal" autoFocus placeholder={isAmount ? "10" : "1"}
               onChange={(e) => setVal(decimalInput(e.target.value))}
               onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); submit(); } }}

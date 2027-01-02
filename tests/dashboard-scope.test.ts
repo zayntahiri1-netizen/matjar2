@@ -86,3 +86,16 @@ test("the seller line: a real name, never the word for the owner", () => {
   assert.equal(sellerLine(" أحمد "), "أحمد");
   assert.equal(sellerLine("علي"), "علي");
 });
+
+test("a product row cut short (a stock change after it was deleted) never stops the screens", () => {
+  const L = twoShops();
+  const shopId = L.shops[0].id;
+  L.products.push({ id: "ghost", shopId, stock: 3, updatedAt: at } as unknown as Lists["products"][number]);
+  L.products.push({ ...L.products[0], id: "half", name: "نصف", conversions: undefined, variants: undefined, serials: undefined } as unknown as Lists["products"][number]);
+  const v = viewOf(L, shopId)!;
+  assert.equal(v.products.some((p) => p.id === "ghost"), false, "no name: hidden");
+  const half = v.products.find((p) => p.id === "half")!;
+  assert.deepEqual([half.conversions, half.variants, half.serials], [[], [], []]);
+  const one = viewOf({ ...L, shops: [L.shops[0]] }, shopId)!;
+  assert.equal(one.products.some((p) => p.id === "ghost"), false, "a single shop too");
+});

@@ -34,6 +34,7 @@ const NAV: NavItem[] = [
   { href: "/staff", key: "nav.staff", icon: "users", owner: true },
   { href: "/shops", key: "nav.shops", icon: "store", owner: true },
   { href: "/reports", key: "nav.reports", icon: "chart", owner: true },
+  { href: "/ai", key: "nav.ai", icon: "sparkle", owner: true },
   { href: "/expenses", key: "nav.expenses", icon: "wallet", perm: "canExpense" },
   { href: "/invoice", key: "nav.invoice", icon: "receipt", owner: true },
   { href: "/settings", key: "nav.settings", icon: "settings", owner: true },

@@ -18,6 +18,7 @@ import { inRange } from "@/lib/metrics";
 import { sum2 } from "@/lib/money";
 import type { Snapshot, Staff } from "@/lib/types";
 import { staffLabel } from "@/lib/seller";
+import { comparisons, type Comparison } from "@/lib/compare";
 
 /** The board adds up every shop and every seller unless one is picked. The pick lasts until the app is closed: it opens on everything again. */
 const ALL = "all";
@@ -103,6 +104,8 @@ export default function DashboardPage() {
     const byPayDate = [...scope.payments].sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
     return {
       r, k, kPrev,
+      // the same period before, and a month (30 days: a year) earlier; money and capital only for whole shops
+      cmp: comparisons(scope, pickStaff ? null : shopScope, period),
       flow: periodSummary(scope, r),
       cash: cashMoves(scope, r),
       cap: capital(shopScope),
@@ -121,7 +124,7 @@ export default function DashboardPage() {
         ...byPayDate.slice(0, 3).map((p) => ({ id: p.id, shopId: p.shopId, at: p.createdAt, kind: "pay" as const, icon: "wallet" as const, title: `${p.direction === "in" ? t("led.collect") : t("led.pay")} · ${p.partyName}`, value: p.amount, tone: ("teal" as const), sub: p.method })),
       ].sort((a, b) => (a.at < b.at ? 1 : -1)).slice(0, 8),
     };
-  }, [scope, shopScope, period, chartMode, t]);
+  }, [scope, shopScope, period, chartMode, t, pickStaff]);
 
   // a worker's device holds only his own invoices: his home is his own summary
   if (session?.kind === "worker" && snap) return <WorkerHome name={session.member.name} can={can} />;
@@ -143,8 +146,9 @@ export default function DashboardPage() {
   const { k, cap, ratio, series, flow, cash } = data;
   const periodName = t(`rep.${period}`);
   const scopeName = [pickShop === ALL ? (many ? t("dash.allShops") : snap.shop.name) : shopName(pickShop), seller ? staffLabel(seller.name, t("wk.owner")) : null].filter(Boolean).join(" · ");
-  // no sales in the period before: no basis for a percentage, so the badge stays hidden rather than showing 0%
-  const trendPct = data.kPrev.revenue > 0 ? ((k.revenue - data.kPrev.revenue) / data.kPrev.revenue) * 100 : undefined;
+  // the profit against the period before, up to the same hour (no basis for a percentage: no badge rather than 0%)
+  const profitRow = data.cmp.rows.find((x) => x.key === "profit");
+  const trendPct = profitRow && profitRow.pct !== null && (profitRow.now !== 0 || profitRow.prev !== 0) ? profitRow.pct : undefined;
 
   return (
     <div className="flex h-full flex-col">
@@ -240,6 +244,8 @@ export default function DashboardPage() {
             </>
           )}
         </div>
+
+        <CompareCard className="mt-3" cmp={data.cmp} />
 
         <SummaryPanel className="mt-3" views={summaryViews} staffId={pickStaff || null} />
 
@@ -555,6 +561,86 @@ export default function DashboardPage() {
         </p>
       </PageBody>
     </div>
+  );
+}
+
+/**
+ * The period against the one before it and against the same period a month earlier (30 days: a
+ * year earlier): sales, purchases and profit over each window, money and capital at its end.
+ */
+function CompareCard({ cmp, className }: { cmp: Comparison; className?: string }) {
+  const { t, money, date, num } = useI18n();
+  const heads = cmp.period === "today" ? ["cmp.h.yesterday", "cmp.h.monthDay"] : cmp.period === "week" ? ["cmp.h.prevWeek", "cmp.h.monthWeek"] : ["cmp.h.prev30", "cmp.h.year"];
+  const iso = (ms: number) => new Date(ms).toISOString();
+  const day = (ms: number) => date(iso(ms));
+  // a window's last moment is just before its end (the current one ends at midnight)
+  const span = (r: { from: number; to: number }) => (cmp.period === "today" ? day(r.from) : `${day(r.from)} – ${day(r.to - 1)}`);
+  const until = date(iso(cmp.now), "time");
+  const curHead = t(cmp.period === "today" ? "cmp.h.today" : cmp.period === "week" ? "cmp.h.week" : "cmp.h.month");
+  const toneOf = (p: number | null, good: boolean | null) => {
+    const up = p !== null && p > 0.05, down = p !== null && p < -0.05;
+    return p === null ? "text-ink-400" : !up && !down ? "text-ink-500 dark:text-ink-300"
+      : good === null ? "text-indigo-600 dark:text-indigo-300" : up === good ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400";
+  };
+  const pctText = (p: number | null) => (p === null ? t("cmp.new") : `${p > 0.05 ? "▲" : p < -0.05 ? "▼" : "•"} ${num(Math.abs(p), 1)}%`);
+  // purchases going up is neither good nor bad by itself
+  const goodOf = (key: string) => (key === "purchases" ? null : true);
+  return (
+    <SectionCard className={className} icon="trend" title={t("cmp.title")}
+      sub={t(cmp.period === "today" ? "cmp.sub.today" : cmp.period === "week" ? "cmp.sub.week" : "cmp.sub.month", { h: until })}>
+      {/* phone: one block per figure, the two comparisons side by side */}
+      <ul className="divide-y divide-ink-100 dark:divide-white/[0.06] sm:hidden">
+        {cmp.rows.map((r) => (
+          <li key={r.key} className="px-3 py-2.5">
+            <div className="flex items-baseline justify-between gap-2">
+              <p className="text-[12.5px] font-extrabold text-ink-800 dark:text-ink-100">
+                {t(`cmp.${r.key}`)} <span className="text-[10px] font-bold text-ink-400">{t(r.point ? "cmp.atEnd" : "cmp.inPeriod")}</span>
+              </p>
+              <p className="tnum text-[13.5px] font-extrabold text-ink-900 dark:text-white">{money(r.now)}</p>
+            </div>
+            <div className="mt-1.5 grid grid-cols-2 gap-1.5">
+              {([[heads[0], r.prev, r.pct], [heads[1], r.prevB, r.pctB]] as const).map(([h, v, p]) => (
+                <div key={h} className="rounded-xl bg-ink-50 px-2 py-1.5 dark:bg-white/[0.04]">
+                  <p className="truncate text-[9.5px] font-extrabold text-ink-400">{t(h)}</p>
+                  <p className="tnum truncate text-[11px] font-bold text-ink-600 dark:text-ink-300">{money(v)}</p>
+                  <p className={cx("tnum text-[12px] font-extrabold", toneOf(p, goodOf(r.key)))}>{pctText(p)}</p>
+                </div>
+              ))}
+            </div>
+          </li>
+        ))}
+      </ul>
+      {/* wider screens: a table */}
+      <div className="thin-scroll hidden overflow-x-auto sm:block">
+        <table className="w-full text-[12px]">
+          <thead>
+            <tr className="text-[10.5px] font-extrabold text-ink-400">
+              <th className="px-3 py-2 text-start" />
+              <th className="px-2 py-2 text-end">{curHead}<span className="tnum block font-bold">{span(cmp.cur)}</span></th>
+              <th className="px-2 py-2 text-end">{t(heads[0])}<span className="tnum block font-bold">{span(cmp.prev)}</span></th>
+              <th className="px-3 py-2 text-end">{t(heads[1])}<span className="tnum block font-bold">{span(cmp.prevB)}</span></th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-ink-100 dark:divide-white/[0.06]">
+            {cmp.rows.map((r) => (
+              <tr key={r.key}>
+                <td className="px-3 py-2">
+                  <p className="text-[12.5px] font-extrabold text-ink-800 dark:text-ink-100">{t(`cmp.${r.key}`)}</p>
+                  <p className="text-[10px] font-bold text-ink-400">{t(r.point ? "cmp.atEnd" : "cmp.inPeriod")}</p>
+                </td>
+                <td className="tnum px-2 py-2 text-end text-[13px] font-extrabold text-ink-900 dark:text-white">{money(r.now)}</td>
+                {([[r.prev, r.pct], [r.prevB, r.pctB]] as const).map(([v, p], i) => (
+                  <td key={i} className={cx("py-2 text-end", i ? "px-3" : "px-2")}>
+                    <p className="tnum text-[11.5px] font-bold text-ink-500 dark:text-ink-300">{money(v)}</p>
+                    <p className={cx("tnum text-[12px] font-extrabold", toneOf(p, goodOf(r.key)))}>{pctText(p)}</p>
+                  </td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </SectionCard>
   );
 }
 

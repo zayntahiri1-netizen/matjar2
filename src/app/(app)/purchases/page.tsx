@@ -1,25 +1,29 @@
 "use client";
 
-import { decimalInput, round2, sum2 } from "@/lib/money";
+import { decimalInput, round2, round3, round6, sum2 } from "@/lib/money";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useI18n } from "@/lib/i18n";
-import { useStore } from "@/lib/store";
+import { uid, useStore } from "@/lib/store";
 import { PageBody, PageHead, SectionCard } from "@/components/Page";
 import { Badge, Button, Card, EmptyState, Field, Icon, IconButton, Input, Keypad, Modal, Progress, SearchInput, Select, TD, TH, TableWrap, cx } from "@/components/ui";
 import { PartyEditor, PaymentModal, StatementSheet, newPartyId } from "@/components/LedgerModals";
-import { MARGIN_PRESETS, cartTotals, costFor, factorFor, isAdHoc, lineFrom, lineTotal, sellFromMargin, unitOptions } from "@/lib/cart";
+import { MARGIN_PRESETS, cartTotals, costFor, factorFor, isAdHoc, isMeasured, isMoney, lineBaseQty, lineFrom, lineTotal, qtyForAmount, sellFromMargin, unitOptions } from "@/lib/cart";
 import { InvoiceScan, type ScanApplied } from "@/components/InvoiceScan";
 import { rangeFor, kpis, ratios } from "@/lib/metrics";
 import { FAMILIES, UNITS, unitSymbol } from "@/lib/units";
 import { DepartmentSelect, useDepartmentName } from "@/components/Departments";
 import { invoiceDepartment, isRealDepartment, startDepartment } from "@/lib/departments";
-import { MIXED_DEPARTMENTS, type CartLine, type Product, type Supplier } from "@/lib/types";
+import { MIXED_DEPARTMENTS, type CartLine, type Product, type Purchase, type Supplier } from "@/lib/types";
 import { staffLabel } from "@/lib/seller";
+import { SmartLineBox } from "@/components/SmartLine";
+import { newProductFrom, productChanges, type SmartPlan } from "@/lib/ai/smartline";
 
 export default function PurchasesPage() {
   const { t, money, num, pct, date } = useI18n();
-  const { snap, upsert, remove, recordPurchase, recordPayment, notify, isOwner } = useStore();
+  const { snap, upsert, remove, recordPurchase, recordPayment, notify, isOwner, can } = useStore();
   const deptName = useDepartmentName();
+  // the owner deletes any purchase; a seller allowed to, the ones he recorded (the only ones he sees)
+  const mayDelete = isOwner || (can("canDeletePurchases") && can("canPurchase"));
   /** the new-purchase window: "" closed, "new", or "scan" (opened on the invoice photo) */
   const [open, setOpen] = useState<"" | "new" | "scan">("");
   const [payFor, setPayFor] = useState<Supplier | null>(null);
@@ -27,6 +31,7 @@ export default function PurchasesPage() {
   const [editSup, setEditSup] = useState<Supplier | "new" | null>(null);
   const [detail, setDetail] = useState<string | null>(null);
   const [freeOpen, setFreeOpen] = useState(false);
+  const [delFor, setDelFor] = useState<Purchase | null>(null);
 
   const k = useMemo(() => (snap ? { ...kpis(snap, rangeFor("month")), ...ratios(snap, rangeFor("month")) } : null), [snap]);
 
@@ -125,6 +130,12 @@ export default function PurchasesPage() {
                                 {t("led.pay")}
                               </Button>
                             ) : null}
+                            {mayDelete ? (
+                              <Button size="xs" variant="outline" icon="trash" className={cx("hover:border-rose-400 hover:text-rose-600", p.paidCredit > 0 ? "" : "ms-auto")}
+                                onClick={() => setDelFor(p)}>
+                                {t("pur.del.button")}
+                              </Button>
+                            ) : null}
                           </div>
                         </div>
                       ) : null}
@@ -169,6 +180,7 @@ export default function PurchasesPage() {
       </PageBody>
 
       {open ? <PurchaseBuilder startScan={open === "scan"} onClose={() => setOpen("")} /> : null}
+      {delFor ? <DeletePurchaseModal purchase={delFor} onClose={() => setDelFor(null)} /> : null}
       {freeOpen ? <FreePurchaseModal onClose={() => setFreeOpen(false)} /> : null}
 
       {payFor ? (
@@ -195,6 +207,73 @@ export default function PurchasesPage() {
           }} />
       ) : null}
     </div>
+  );
+}
+
+/** What deleting a purchase does, said before it is done (the owner only). */
+function DeletePurchaseModal({ purchase: p, onClose }: { purchase: Purchase; onClose: () => void }) {
+  const { t, money, num, date } = useI18n();
+  const { snap, deletePurchase, notify } = useStore();
+  const [reason, setReason] = useState("");
+  if (!snap) return null;
+  const items = snap.purchaseItems.filter((i) => i.purchaseId === p.id);
+  const excess = sum2(snap.payments.filter((x) => x.partyType === "supplier" && x.partyId === p.supplierId
+    && (x as { ref?: string | null }).ref === p.ref && (x.note ?? "").startsWith("فائض دفع")).map((x) => x.amount));
+  const stockAfter = (productId: string, qty: number) => {
+    const pr = snap.products.find((x) => x.id === productId);
+    return pr ? Math.round((pr.stock - qty) * 1000) / 1000 : null;
+  };
+  const go = () => {
+    const r = deletePurchase(p.id, reason);
+    if (!r) { notify(t("pur.del.denied"), "err"); return; }
+    notify(t("pur.del.done", { ref: r.ref }), r.negative.length ? "warn" : "ok");
+    onClose();
+  };
+  return (
+    <Modal open onClose={onClose} size="md" icon="trash" title={t("pur.del.title", { ref: p.ref })}
+      sub={`${p.supplierName ?? "—"} · ${date(p.createdAt, "datetime")} · ${money(p.total)}`}
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose}>{t("common.cancel")}</Button>
+          <Button variant="danger" icon="trash" onClick={go}>{t("pur.del.confirm")}</Button>
+        </>
+      }>
+      <div className="space-y-3 text-[12.5px] font-bold">
+        <p className="text-ink-600 dark:text-ink-200">{t("pur.del.intro")}</p>
+        <div className="rounded-2xl border border-ink-100 p-2.5 dark:border-white/[0.07]">
+          <p className="mb-1.5 text-[11px] font-extrabold text-ink-400">{t("pur.del.stock")}</p>
+          <div className="space-y-1">
+            {items.map((i) => {
+              const after = isAdHoc(i.productId) ? null : stockAfter(i.productId, i.qty);
+              const base = snap.products.find((x) => x.id === i.productId)?.baseUnit ?? i.unit;
+              return (
+                <div key={i.id} className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                  <span className="min-w-0 flex-1 truncate">{i.name}</span>
+                  <span className="tnum text-rose-600">
+                    −{num(i.displayQty, 3)} {unitSymbol(i.unit)}
+                    {i.unit !== base ? <span className="text-[10.5px] text-ink-400"> (= {num(i.qty, 3)} {unitSymbol(base)})</span> : null}
+                  </span>
+                  {after !== null ? <span className={cx("tnum w-28 text-end text-[11px]", after < 0 ? "font-extrabold text-amber-600" : "text-ink-400")}>{t("pur.del.left", { x: `${num(after, 3)} ${unitSymbol(base)}` })}</span> : null}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+        <ul className="space-y-1 rounded-2xl bg-ink-50 p-2.5 dark:bg-white/[0.03]">
+          {p.paidCash > 0 ? <li>• {t("pur.del.cash", { x: money(p.paidCash) })}</li> : null}
+          {p.paidBank > 0 ? <li>• {t("pur.del.bank", { x: money(p.paidBank) })}</li> : null}
+          {p.paidCredit > 0 ? <li>• {t("pur.del.debt", { x: money(p.paidCredit), name: p.supplierName ?? "—" })}</li> : null}
+          {excess > 0 ? <li>• {t("pur.del.excess", { x: money(excess) })}</li> : null}
+          <li>• {t("pur.del.log")}</li>
+        </ul>
+        {items.some((i) => !isAdHoc(i.productId) && (stockAfter(i.productId, i.qty) ?? 0) < 0) ? (
+          <p className="rounded-xl bg-amber-50 p-2.5 text-[11.5px] font-extrabold text-amber-800 dark:bg-amber-500/10 dark:text-amber-300">{t("pur.del.negative")}</p>
+        ) : null}
+        <Field label={`${t("pur.del.reason")} (${t("common.optional")})`}>
+          <Input value={reason} onChange={(e) => setReason(e.target.value)} placeholder={t("pur.del.reasonPh")} />
+        </Field>
+      </div>
+    </Modal>
   );
 }
 
@@ -250,9 +329,104 @@ const purchaseBlocked = (total: number, supplier: Supplier | null, cash: string,
   return !supplier && paid !== round2(total);
 };
 
+/** The "by amount" choice of a purchase line's unit list (not a unit id). */
+const BY_AMOUNT = "@amount";
+/** A number as typed back into a box: no trailing zeros, at most 6 decimals (0.045 per gram). */
+const typed = (v: number, digits = 6) => (Number.isFinite(v) ? String(Number(v.toFixed(digits))) : "");
+
+/**
+ * One line of a purchase, in any unit the product is counted in, or by amount:
+ *  • a unit: how many, the price of one, the line total — a typed total gives the price of one
+ *    (1000 of top-up credit for 950 = 0.95 each), so the invoice's own figures can be copied;
+ *  • by amount (weights, volumes, lengths): the money paid and the price of one base unit give the
+ *    quantity (100 for dates at 32 the kg = 3.125 kg into stock).
+ * What is typed stays as typed while the box is in use, so "2.5" and "0.95" can be written.
+ */
+function PurchaseLineRow({ line: l, product: p, onChange }: { line: CartLine; product?: Product; onChange: (next: CartLine) => void }) {
+  const { t, num, money, dir } = useI18n();
+  const arrow = dir === "rtl" ? "←" : "→";
+  const [edit, setEdit] = useState<{ field: string; text: string } | null>(null);
+  const amountMode = Boolean(l.byAmount);
+  const canAmount = Boolean(p) && isMeasured(p!) && !isMoney(p!);
+  const total = lineTotal(l);
+  const baseQty = lineBaseQty(l);
+  const show = (field: string, v: number, digits = 6) => (edit?.field === field ? edit.text : typed(v, digits));
+  const box = (field: string, v: number, label: string, apply: (n: number) => CartLine, digits = 6) => (
+    <label className="block min-w-0">
+      <span className="block truncate text-[9.5px] font-extrabold text-ink-400">{label}</span>
+      <Input className="tnum h-8 px-2 text-[11px] font-extrabold" value={show(field, v, digits)} inputMode="decimal" aria-label={label}
+        onFocus={() => setEdit({ field, text: typed(v, digits) })}
+        onBlur={() => setEdit(null)}
+        onChange={(e) => {
+          const text = decimalInput(e.target.value);
+          setEdit({ field, text });
+          onChange(apply(Number(text || 0)));
+        }} />
+    </label>
+  );
+  // another unit says the same goods for the same money: 2 cartons of 5 kg at 160 = 10 kg at 32
+  const pickUnit = (u: string) => {
+    if (!p) return;
+    const perBase = (l.factor > 0 ? l.price / l.factor : l.price) || costFor(p, p.baseUnit);
+    if (u === BY_AMOUNT) {
+      const amount = round2(total);
+      onChange({ ...l, unit: p.baseUnit, factor: 1, price: round6(perBase), byAmount: true, amount: amount > 0 ? amount : null, displayQty: qtyForAmount(amount, perBase) });
+      return;
+    }
+    const f = factorFor(p, u);
+    const q = baseQty > 0 ? baseQty / f : 0;
+    // less than one carton of a counted product on the line: one carton (the quantity is typed next)
+    const displayQty = q > 0 && (q >= 1 || isMeasured(p)) ? round3(q) : 1;
+    const same = Math.abs(displayQty * f - baseQty) < 1e-9;
+    onChange({
+      ...l, unit: u, factor: f, price: round6(perBase * f), byAmount: false, displayQty,
+      amount: same && l.amount != null && l.amount > 0 ? l.amount : null,
+    });
+  };
+  return (
+    <>
+      <div className="mt-1.5 grid grid-cols-4 gap-1.5">
+        <label className="block min-w-0">
+          <span className="block truncate text-[9.5px] font-extrabold text-ink-400">{t("pur.line.unit")}</span>
+          <Select className="h-8 px-1.5 text-[11px]" value={amountMode ? BY_AMOUNT : l.unit} disabled={!p} onChange={(e) => pickUnit(e.target.value)}>
+            {(p ? unitOptions(p) : [l.unit]).map((u) => <option key={u} value={u}>{unitSymbol(u)}</option>)}
+            {canAmount ? <option value={BY_AMOUNT}>{t("pur.line.byAmount")}</option> : null}
+          </Select>
+        </label>
+        {amountMode ? (
+          <>
+            {box("amount", l.amount ?? 0, t("pur.line.paid"), (n) => ({ ...l, amount: n > 0 ? round2(n) : null, displayQty: qtyForAmount(n, l.price) }), 2)}
+            {box("price", l.price, t("pur.line.priceOf", { u: unitSymbol(l.unit) }), (n) => ({ ...l, price: round6(n), displayQty: qtyForAmount(l.amount ?? 0, n) }))}
+            <div className="min-w-0">
+              <span className="block truncate text-[9.5px] font-extrabold text-ink-400">{t("pur.line.qtyGot")}</span>
+              <p className="tnum flex h-8 items-center truncate rounded-lg bg-ink-50 px-2 text-[11px] font-extrabold dark:bg-white/5">{num(l.displayQty, 3)} {unitSymbol(l.unit)}</p>
+            </div>
+          </>
+        ) : (
+          <>
+            {box("qty", l.displayQty, t("pos.qty"), (n) => ({ ...l, displayQty: round3(n), amount: null }), 3)}
+            {box("price", l.price, t("pur.line.priceOf", { u: unitSymbol(l.unit) }), (n) => ({ ...l, price: round6(n), amount: null }))}
+            {box("total", total, t("pur.line.total"), (n) => {
+              const qty = l.displayQty > 0 ? l.displayQty : 1;
+              return { ...l, displayQty: qty, amount: n > 0 ? round2(n) : null, price: n > 0 ? round6(n / qty) : 0 };
+            }, 2)}
+          </>
+        )}
+      </div>
+      {p ? (
+        <p className="tnum mt-1 text-[10px] font-bold text-ink-400">
+          {l.unit !== p.baseUnit ? `= ${num(baseQty, 3)} ${unitSymbol(p.baseUnit)} · ` : ""}
+          {t("inv.stock")} {num(p.stock, 3)} {arrow} {num(round3(p.stock + baseQty), 3)} {unitSymbol(p.baseUnit)}
+          {baseQty > 0 && total > 0 && l.unit !== p.baseUnit ? ` · ${money(round6(total / baseQty))} / ${unitSymbol(p.baseUnit)}` : ""}
+        </p>
+      ) : null}
+    </>
+  );
+}
+
 function PurchaseBuilder({ onClose, startScan }: { onClose: () => void; startScan?: boolean }) {
   const { t, money, num, lang } = useI18n();
-  const { snap, recordPurchase, openProduct, notify } = useStore();
+  const { snap, recordPurchase, openProduct, notify, upsert, isOwner, can } = useStore();
   const [freeLineOpen, setFreeLineOpen] = useState(false);
   const [supplierId, setSupplierId] = useState(snap?.suppliers[0]?.id ?? "");
   const [lines, setLines] = useState<CartLine[]>([]);
@@ -329,6 +503,54 @@ function PurchaseBuilder({ onClose, startScan }: { onClose: () => void; startSca
     setQ("");
   };
 
+  /**
+   * Smart lines: a new product goes into the catalogue at once (with its pack and prices), a known one
+   * gets the pack and selling prices the line says; then each becomes a purchase line at its cost.
+   */
+  const addSmart = (plans: SmartPlan[]) => {
+    const made: CartLine[] = [];
+    const at = new Date().toISOString();
+    let created = 0;
+    // a seller who may not edit the catalogue adds new goods as open items (no packs), like the invoice photo does
+    const mayEdit = isOwner || can("canManageStock");
+    for (const plan of plans) {
+      let p = plan.product;
+      if (!p && !mayEdit) {
+        const o = openProduct({ name: plan.name, unit: plan.baseUnit, costPrice: plan.costPrice ?? 0, sellPrice: plan.sellPrice ?? sellFromMargin(plan.costPrice ?? 0, freeMargin), kind: "purchase" });
+        if (!o) continue;
+        made.push({
+          ...lineFrom(o, { unit: o.baseUnit, qty: Math.round(plan.qty * plan.factor * 1000) / 1000, price: plan.costPrice ?? 0 }),
+          ...(plan.total !== null && plan.total > 0 ? { amount: plan.total, byAmount: plan.paidBy } : {}),
+          noMerge: true, free: true, categoryId: startDepartment(o, dept),
+        });
+        created++;
+        continue;
+      }
+      if (!p) {
+        p = newProductFrom(plan, { id: uid("prd"), shopId: snap.shop.id, at, categoryId: isRealDepartment(dept) ? dept : null, marginPct: freeMargin });
+        upsert("products", p as unknown as Record<string, unknown>, `منتج جديد بالسطر الذكي: ${p.name}`);
+        created++;
+      } else {
+        const ch = mayEdit ? productChanges(plan) : null;
+        if (ch) {
+          upsert("products", { id: p.id, ...ch } as Record<string, unknown>, `تحديث ${p.name} بالسطر الذكي`);
+          p = { ...p, ...ch } as Product;
+        }
+      }
+      const price = plan.linePrice ?? costFor(p, plan.lineUnit);
+      // the money the line said ("بقيمة 100", "المجموع 320") is what the line is worth, to the cent
+      const money = plan.total !== null && plan.total > 0 ? { amount: plan.total, byAmount: plan.paidBy } : {};
+      // a pack the product does not have (not added): the line is counted in its base unit
+      if (Math.abs(factorFor(p, plan.lineUnit) - plan.factor) > 1e-9) {
+        made.push({ ...lineFrom(p, { unit: p.baseUnit, qty: Math.round(plan.qty * plan.factor * 1000) / 1000, price: plan.factor > 0 ? price / plan.factor : price }), ...money, categoryId: startDepartment(p, dept) });
+        continue;
+      }
+      made.push({ ...lineFrom(p, { unit: plan.lineUnit, qty: plan.qty, price }), ...money, categoryId: startDepartment(p, dept) });
+    }
+    setLines((ls) => [...ls, ...made]);
+    notify(created ? t("sl.addedNew", { n: made.length, c: created }) : t("sl.added", { n: made.length }));
+  };
+
   /** Lines read from the supplier's invoice photo (after the review screen). */
   const applyScan = (r: ScanApplied) => {
     if (r.supplierId) setSupplierId(r.supplierId);
@@ -376,6 +598,7 @@ function PurchaseBuilder({ onClose, startScan }: { onClose: () => void; startSca
       }>
       <div className="grid gap-4 lg:grid-cols-2">
         <div className="space-y-3">
+          <SmartLineBox context="purchase" products={snap.products} onAdd={addSmart} multi />
           <Button variant="outline" block icon="camera" onClick={() => setScanOpen(true)}>{t("scan.button")}</Button>
           {scanOpen ? <InvoiceScan onClose={() => setScanOpen(false)} onApply={(r) => { applyScan(r); setScanOpen(false); }} /> : null}
           <Field label={t("pur.supplier")}>
@@ -504,25 +727,8 @@ function PurchaseBuilder({ onClose, startScan }: { onClose: () => void; startSca
                         <span className="tnum text-[12px] font-extrabold">{money(lineTotal(l))}</span>
                         <IconButton icon="x" label={t("common.delete")} variant="ghost" size={26} onClick={() => setLines((ls) => ls.filter((x) => x.id !== l.id))} />
                       </div>
-                      <div className="mt-1.5 grid grid-cols-3 gap-1.5">
-                        <Select className="h-8 text-[11px]" value={l.unit} disabled={!p}
-                          onChange={(e) => {
-                            if (!p) return;
-                            const u = e.target.value;
-                            setLines((ls) => ls.map((x) => (x.id === l.id ? { ...x, unit: u, factor: factorFor(p, u), price: costFor(p, u) } : x)));
-                          }}>
-                          {(p ? unitOptions(p) : [l.unit]).map((u) => <option key={u} value={u}>{unitSymbol(u)}</option>)}
-                        </Select>
-                        <Input className="tnum h-8 text-[11px] font-extrabold" value={String(l.displayQty)} inputMode="decimal" aria-label={t("pos.qty")}
-                          onChange={(e) => setLines((ls) => ls.map((x) => (x.id === l.id ? { ...x, displayQty: Number(decimalInput(e.target.value) || 0) } : x)))} />
-                        <Input className="tnum h-8 text-[11px] font-extrabold" value={String(l.price)} inputMode="decimal" aria-label={t("pos.price")}
-                          onChange={(e) => setLines((ls) => ls.map((x) => (x.id === l.id ? { ...x, price: Number(decimalInput(e.target.value) || 0) } : x)))} />
-                      </div>
-                      {p ? (
-                        <p className="tnum mt-1 text-[10px] font-bold text-ink-400">
-                          = {num(l.displayQty * l.factor, 3)} {unitSymbol(p.baseUnit)} · {t("inv.stock")} {num(p.stock, 2)} → {num(p.stock + l.displayQty * l.factor, 2)}
-                        </p>
-                      ) : null}
+                      <PurchaseLineRow line={l} product={p}
+                        onChange={(next) => setLines((ls) => ls.map((x) => (x.id === l.id ? next : x)))} />
                       {dept === MIXED_DEPARTMENTS ? (
                         <div className="mt-1.5 flex items-center gap-1.5">
                           <span className="shrink-0 text-[10px] font-extrabold text-ink-500 dark:text-ink-300">{t("inv.category")}</span>
